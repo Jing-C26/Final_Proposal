@@ -1,0 +1,93 @@
+#include "phasefield/read.hpp"
+#include "phasefield/cpu_solver.hpp"
+#include "phasefield/model.hpp"
+
+#include <chrono>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+namespace phasefield {
+namespace {
+
+std::size_t cell_index(const Config &config, int x, int y, int z) {
+    return (static_cast<std::size_t>(z) * config.ny + y) * config.nx + x;
+}
+
+float periodic_laplacian(const Config &config, const std::vector<float> &eta,
+                         int x, int y, int z, int orientation) {
+    const int xm = config.nx == 1 ? x : (x + config.nx - 1) % config.nx;
+    const int xp = config.nx == 1 ? x : (x + 1) % config.nx;
+    const int ym = config.ny == 1 ? y : (y + config.ny - 1) % config.ny;
+    const int yp = config.ny == 1 ? y : (y + 1) % config.ny;
+    const int zm = config.nz == 1 ? z : (z + config.nz - 1) % config.nz;
+    const int zp = config.nz == 1 ? z : (z + 1) % config.nz;
+    const std::size_t cell = cell_index(config, x, y, z);
+    const std::size_t index = cell * static_cast<std::size_t>(config.q) + orientation;
+    const float value = eta[index];
+
+    float laplacian = 0.0f;
+    if (config.nx > 1)
+        laplacian += eta[cell_index(config, xm, y, z) * config.q + orientation] +
+                     eta[cell_index(config, xp, y, z) * config.q + orientation] -
+                     2.0f * value;
+    if (config.ny > 1)
+        laplacian += eta[cell_index(config, x, ym, z) * config.q + orientation] +
+                     eta[cell_index(config, x, yp, z) * config.q + orientation] -
+                     2.0f * value;
+    if (config.nz > 1)
+        laplacian += eta[cell_index(config, x, y, zm) * config.q + orientation] +
+                     eta[cell_index(config, x, y, zp) * config.q + orientation] -
+                     2.0f * value;
+    return laplacian;
+}
+
+} // namespace
+
+RunResult evolve_cpu(const Config &config, std::vector<float> eta) {
+    validate_config(config);
+    if (eta.size() != config.values())
+        throw std::invalid_argument("field size does not match configuration");
+
+    std::vector<float> next(config.values());
+    std::vector<float> sum_squares(config.cells());
+    const ModelParameters model = model_parameters(config);
+    const auto start = std::chrono::steady_clock::now();
+    for (int step = 1; step <= config.steps; ++step) {
+        for (std::size_t cell = 0; cell < config.cells(); ++cell) {
+            float sum = 0.0f;
+            for (int orientation = 0; orientation < config.q; ++orientation) {
+                const float value =
+                    eta[cell * static_cast<std::size_t>(config.q) + orientation];
+                sum += value * value;
+            }
+            sum_squares[cell] = sum;
+        }
+
+        for (int z = 0; z < config.nz; ++z) {
+            for (int y = 0; y < config.ny; ++y) {
+                for (int x = 0; x < config.nx; ++x) {
+                    const std::size_t cell = cell_index(config, x, y, z);
+                    for (int orientation = 0; orientation < config.q; ++orientation) {
+                        const std::size_t index =
+                            cell * static_cast<std::size_t>(config.q) + orientation;
+                        const float value = eta[index];
+                        const float laplacian =
+                            periodic_laplacian(config, eta, x, y, z, orientation) *
+                            model.inverse_dx2;
+                        const float other_squares = sum_squares[cell] - value * value;
+                        next[index] =
+                            explicit_euler_update(model, value, other_squares, laplacian);
+                    }
+                }
+            }
+        }
+        eta.swap(next);
+    }
+    const auto stop = std::chrono::steady_clock::now();
+    const double elapsed =
+        std::chrono::duration<double, std::milli>(stop - start).count();
+    return {std::move(eta), elapsed};
+}
+
+} // namespace phasefield

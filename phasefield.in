@@ -1,0 +1,23 @@
+# Krill-Chen 3-D grain-growth simulation
+
+[Grid]
+nx = 32
+ny = 32
+nz = 32
+q = 20
+
+[Run]
+steps = 200
+seed = 1
+
+[Model]
+alpha = 1.0
+beta = 1.0
+gamma = 1.0
+kappa = 2.0
+mobility = 1.0
+dx = 2.0
+dt = 0.1
+
+[Output]
+output_dir = output

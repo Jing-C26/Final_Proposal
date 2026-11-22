@@ -1,0 +1,23 @@
+# Nonnegative-amplitude CPU/CUDA validation case
+
+[Grid]
+nx = 16
+ny = 16
+nz = 16
+q = 20
+
+[Run]
+steps = 160
+seed = 7
+
+[Model]
+alpha = 1.0
+beta = 1.0
+gamma = 1.0
+kappa = 2.0
+mobility = 1.0
+dx = 2.0
+dt = 0.1
+
+[Output]
+output_dir = output

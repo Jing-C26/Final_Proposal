@@ -1,0 +1,46 @@
+cmake_minimum_required(VERSION 3.18)
+project(krill_chen_grain_growth LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+add_library(phasefield_common
+    src/read.cpp
+    src/initialization.cpp
+    src/output.cpp
+    src/postprocess.cpp
+    src/cpu_solver.cpp
+)
+target_include_directories(phasefield_common PUBLIC include)
+
+if(MSVC)
+    target_compile_options(phasefield_common PRIVATE /W4 /O2)
+else()
+    target_compile_options(phasefield_common PRIVATE -O3 -Wall -Wextra -Wpedantic)
+endif()
+add_executable(phasefield_cpu src/main_cpu.cpp)
+target_link_libraries(phasefield_cpu PRIVATE phasefield_common)
+
+include(CheckLanguage)
+check_language(CUDA)
+if(CMAKE_CUDA_COMPILER)
+    enable_language(CUDA)
+    find_package(CUDAToolkit REQUIRED)
+    add_executable(phasefield_cuda
+        src/main_cuda.cpp
+        src/cuda_solver.cu
+    )
+    target_include_directories(phasefield_cuda PRIVATE include src)
+    target_link_libraries(phasefield_cuda PRIVATE phasefield_common CUDA::cudart)
+    set_target_properties(phasefield_cuda PROPERTIES
+        CUDA_STANDARD 17
+        CUDA_STANDARD_REQUIRED ON
+    )
+    target_compile_options(phasefield_cuda PRIVATE
+        $<$<COMPILE_LANGUAGE:CUDA>:-O3>
+    )
+else()
+    message(STATUS "CUDA compiler not found: building the CPU reference only")
+endif()
+# End of build configuration.

@@ -1,0 +1,9 @@
+/build/
+/output/
+/test_case/output/
+*.obj
+*.o
+*.exe
+*.lib
+*.exp
+*.pdb

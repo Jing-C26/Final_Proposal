@@ -1,0 +1,14 @@
+backend=cpu
+grid=16x16x16
+q=20
+steps=160
+seed=7
+alpha=1
+beta=1
+gamma=1
+kappa=2
+mobility=1
+dx=2
+dt=0.1000000015
+evolution_ms=85.730883
+mean_phi=0.5129033943
