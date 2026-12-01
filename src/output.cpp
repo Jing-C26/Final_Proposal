@@ -51,8 +51,10 @@ void write_run_summary(const Config &config, const char *backend,
          << "kappa=" << config.kappa << '\n'
          << "mobility=" << config.mobility << '\n'
          << "dx=" << config.dx << '\n'
-         << "dt=" << config.dt << '\n'
-         << "evolution_ms=" << result.evolution_ms << '\n'
+         << "dt=" << config.dt << '\n';
+    if (result.threads > 0)
+        text << "threads=" << result.threads << '\n';
+    text << "evolution_ms=" << result.evolution_ms << '\n'
          << "mean_phi=" << analysis.mean_phi << '\n';
 
     std::ofstream output(std::filesystem::path(config.output_dir) / "run_summary.txt");

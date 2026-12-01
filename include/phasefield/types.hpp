@@ -32,6 +32,7 @@ struct Config {
 struct RunResult {
     std::vector<float> eta;
     double evolution_ms = 0.0;
+    int threads = 0; // CPU threads used; 0 when not applicable
 };
 
 struct FieldAnalysis {
