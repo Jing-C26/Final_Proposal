@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -25,13 +26,37 @@ struct Config {
     float dt = 0.1f;
     std::string output_dir = "output";
 
+    // Snapshots: 0 disables them. Otherwise step 0 and every multiple of
+    // snapshot_interval are logged to snapshots.csv, and the full field is also
+    // written when snapshot_fields is true.
+    int snapshot_interval = 0;
+    bool snapshot_fields = true;
+
     std::size_t cells() const;
     std::size_t values() const;
+    bool snapshot_at(int step) const {
+        return snapshot_interval > 0 && step % snapshot_interval == 0;
+    }
+};
+
+// Wall-clock cost of each stage of a run, in milliseconds. Solvers fill the
+// solver-side entries; the program driver fills the rest.
+struct Timing {
+    double init_ms = 0.0;         // creating the initial field on the host
+    double device_setup_ms = 0.0; // CUDA context creation and allocation
+    double h2d_ms = 0.0;          // host-to-device copy of the initial field
+    double evolution_ms = 0.0;    // time-step loop, excluding snapshots
+    double snapshot_ms = 0.0;     // snapshot copies, analysis, and file writes
+    double d2h_ms = 0.0;          // device-to-host copy of the final field
+    double analysis_ms = 0.0;     // final mean-phi and mid-plane analysis
+    double output_ms = 0.0;       // writing the final field and image
+    double total_ms = 0.0;        // whole program after reading the input file
+    bool has_device = false;      // true for GPU backends
 };
 
 struct RunResult {
     std::vector<float> eta;
-    double evolution_ms = 0.0;
+    Timing timing;
     int threads = 0; // CPU threads used; 0 when not applicable
 };
 
@@ -39,5 +64,8 @@ struct FieldAnalysis {
     double mean_phi = 0.0;
     std::vector<unsigned char> midplane_phi;
 };
+
+// Called by a solver with the current host field at every snapshot step.
+using SnapshotCallback = std::function<void(int step, const std::vector<float> &eta)>;
 
 } // namespace phasefield

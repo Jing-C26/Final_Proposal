@@ -21,3 +21,8 @@ dt = 0.1
 
 [Output]
 output_dir = output
+# 0 disables snapshots. Otherwise step 0 and every multiple of this interval are
+# logged to snapshots.csv, and snapshot_<step>.f32 files are written when
+# snapshot_fields is true.
+snapshot_interval = 0
+snapshot_fields = true

@@ -44,15 +44,31 @@ float periodic_laplacian(const Config &config, const std::vector<float> &eta,
 
 } // namespace
 
-RunResult evolve_cpu(const Config &config, std::vector<float> eta) {
+RunResult evolve_cpu(const Config &config, std::vector<float> eta,
+                     const SnapshotCallback &on_snapshot) {
     validate_config(config);
     if (eta.size() != config.values())
         throw std::invalid_argument("field size does not match configuration");
 
+    using Clock = std::chrono::steady_clock;
+    const auto ms = [](Clock::time_point from, Clock::time_point to) {
+        return std::chrono::duration<double, std::milli>(to - from).count();
+    };
+    Timing timing;
+    const auto snapshot = [&](int step) {
+        if (!on_snapshot || !config.snapshot_at(step))
+            return;
+        const auto begin = Clock::now();
+        on_snapshot(step, eta);
+        timing.snapshot_ms += ms(begin, Clock::now());
+    };
+
     std::vector<float> next(config.values());
     std::vector<float> sum_squares(config.cells());
     const ModelParameters model = model_parameters(config);
-    const auto start = std::chrono::steady_clock::now();
+    snapshot(0);
+    // Evolution time is accumulated between snapshots so file I/O is excluded.
+    auto segment_start = Clock::now();
     for (int step = 1; step <= config.steps; ++step) {
         for (std::size_t cell = 0; cell < config.cells(); ++cell) {
             float sum = 0.0f;
@@ -83,11 +99,18 @@ RunResult evolve_cpu(const Config &config, std::vector<float> eta) {
             }
         }
         eta.swap(next);
+        if (on_snapshot && config.snapshot_at(step)) {
+            timing.evolution_ms += ms(segment_start, Clock::now());
+            snapshot(step);
+            segment_start = Clock::now();
+        }
     }
-    const auto stop = std::chrono::steady_clock::now();
-    const double elapsed =
-        std::chrono::duration<double, std::milli>(stop - start).count();
-    return {std::move(eta), elapsed};
+    timing.evolution_ms += ms(segment_start, Clock::now());
+
+    RunResult result;
+    result.eta = std::move(eta);
+    result.timing = timing;
+    return result;
 }
 
 } // namespace phasefield

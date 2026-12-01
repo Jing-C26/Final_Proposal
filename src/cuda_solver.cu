@@ -7,22 +7,62 @@
 
 #include <cuda_runtime.h>
 
+#include <chrono>
 #include <stdexcept>
 #include <utility>
 
 namespace phasefield {
+namespace {
 
-RunResult evolve_cuda(const Config &config, std::vector<float> eta) {
+// Elapsed time between two recorded events; waits for the second to complete.
+double event_ms(const cuda_detail::Event &start, const cuda_detail::Event &stop) {
+    cuda_detail::check(cudaEventSynchronize(stop.get()), "cudaEventSynchronize");
+    float elapsed = 0.0f;
+    cuda_detail::check(cudaEventElapsedTime(&elapsed, start.get(), stop.get()),
+                       "cudaEventElapsedTime");
+    return static_cast<double>(elapsed);
+}
+
+} // namespace
+
+RunResult evolve_cuda(const Config &config, std::vector<float> eta,
+                      const SnapshotCallback &on_snapshot) {
     validate_config(config);
     if (eta.size() != config.values())
         throw std::invalid_argument("field size does not match configuration");
 
+    using Clock = std::chrono::steady_clock;
+    const auto ms = [](Clock::time_point from, Clock::time_point to) {
+        return std::chrono::duration<double, std::milli>(to - from).count();
+    };
+    Timing timing;
+    timing.has_device = true;
+
+    // Device setup: cudaFree(nullptr) forces CUDA context creation so that its
+    // one-time cost is reported here rather than hidden in the first transfer.
+    const auto setup_start = Clock::now();
+    cuda_detail::check(cudaFree(nullptr), "CUDA context creation");
     cuda_detail::DeviceBuffer<float> device_eta(config.values());
     cuda_detail::DeviceBuffer<float> device_next(config.values());
     cuda_detail::DeviceBuffer<float> device_sums(config.cells());
+    cuda_detail::Event start;
+    cuda_detail::Event stop;
+    cuda_detail::check(cudaDeviceSynchronize(), "cudaDeviceSynchronize after setup");
+    timing.device_setup_ms = ms(setup_start, Clock::now());
+
+    cuda_detail::check(cudaEventRecord(start.get()), "cudaEventRecord h2d start");
     cuda_detail::check(cudaMemcpy(device_eta.get(), eta.data(), device_eta.bytes(),
                                   cudaMemcpyHostToDevice),
                        "cudaMemcpy host to device");
+    cuda_detail::check(cudaEventRecord(stop.get()), "cudaEventRecord h2d stop");
+    timing.h2d_ms = event_ms(start, stop);
+
+    // The host copy still holds the initial field, so step 0 needs no transfer.
+    if (on_snapshot && config.snapshot_at(0)) {
+        const auto begin = Clock::now();
+        on_snapshot(0, eta);
+        timing.snapshot_ms += ms(begin, Clock::now());
+    }
 
     const cuda_detail::DeviceGrid grid{config.nx, config.ny, config.nz, config.q};
     const ModelParameters model = model_parameters(config);
@@ -31,9 +71,10 @@ RunResult evolve_cuda(const Config &config, std::vector<float> eta) {
         static_cast<int>((config.cells() + threads - 1) / threads);
     const int value_blocks =
         static_cast<int>((config.values() + threads - 1) / threads);
-    cuda_detail::Event start;
-    cuda_detail::Event stop;
-    cuda_detail::check(cudaEventRecord(start.get()), "cudaEventRecord start");
+
+    // Evolution time is accumulated between snapshots so snapshot copies and file
+    // I/O are excluded. Snapshot cost is reported separately as snapshot_ms.
+    cuda_detail::check(cudaEventRecord(start.get()), "cudaEventRecord evolution start");
     for (int step = 1; step <= config.steps; ++step) {
         cuda_detail::compute_sum_squares<<<cell_blocks, threads>>>(
             device_eta.get(), device_sums.get(), config.cells(), config.q);
@@ -43,17 +84,37 @@ RunResult evolve_cuda(const Config &config, std::vector<float> eta) {
             model);
         cuda_detail::check(cudaGetLastError(), "evolve_step kernel launch");
         device_eta.swap(device_next);
-    }
-    cuda_detail::check(cudaEventRecord(stop.get()), "cudaEventRecord stop");
-    cuda_detail::check(cudaEventSynchronize(stop.get()), "cudaEventSynchronize stop");
 
-    float evolution_ms = 0.0f;
-    cuda_detail::check(cudaEventElapsedTime(&evolution_ms, start.get(), stop.get()),
-                       "cudaEventElapsedTime");
+        if (on_snapshot && config.snapshot_at(step)) {
+            cuda_detail::check(cudaEventRecord(stop.get()),
+                               "cudaEventRecord evolution segment stop");
+            timing.evolution_ms += event_ms(start, stop);
+
+            const auto begin = Clock::now();
+            cuda_detail::check(cudaMemcpy(eta.data(), device_eta.get(), device_eta.bytes(),
+                                          cudaMemcpyDeviceToHost),
+                               "cudaMemcpy snapshot device to host");
+            on_snapshot(step, eta);
+            timing.snapshot_ms += ms(begin, Clock::now());
+
+            cuda_detail::check(cudaEventRecord(start.get()),
+                               "cudaEventRecord evolution segment start");
+        }
+    }
+    cuda_detail::check(cudaEventRecord(stop.get()), "cudaEventRecord evolution stop");
+    timing.evolution_ms += event_ms(start, stop);
+
+    cuda_detail::check(cudaEventRecord(start.get()), "cudaEventRecord d2h start");
     cuda_detail::check(cudaMemcpy(eta.data(), device_eta.get(), device_eta.bytes(),
                                   cudaMemcpyDeviceToHost),
                        "cudaMemcpy device to host");
-    return {std::move(eta), static_cast<double>(evolution_ms)};
+    cuda_detail::check(cudaEventRecord(stop.get()), "cudaEventRecord d2h stop");
+    timing.d2h_ms = event_ms(start, stop);
+
+    RunResult result;
+    result.eta = std::move(eta);
+    result.timing = timing;
+    return result;
 }
 
 } // namespace phasefield

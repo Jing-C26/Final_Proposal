@@ -4,6 +4,7 @@
 
 #include <omp.h>
 
+#include <chrono>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -47,10 +48,24 @@ float periodic_laplacian(const Config &config, const std::vector<float> &eta,
 
 } // namespace
 
-RunResult evolve_omp(const Config &config, std::vector<float> eta) {
+RunResult evolve_omp(const Config &config, std::vector<float> eta,
+                     const SnapshotCallback &on_snapshot) {
     validate_config(config);
     if (eta.size() != config.values())
         throw std::invalid_argument("field size does not match configuration");
+
+    using Clock = std::chrono::steady_clock;
+    const auto ms = [](Clock::time_point from, Clock::time_point to) {
+        return std::chrono::duration<double, std::milli>(to - from).count();
+    };
+    Timing timing;
+    const auto snapshot = [&](int step) {
+        if (!on_snapshot || !config.snapshot_at(step))
+            return;
+        const auto begin = Clock::now();
+        on_snapshot(step, eta);
+        timing.snapshot_ms += ms(begin, Clock::now());
+    };
 
     std::vector<float> next(config.values());
     std::vector<float> sum_squares(config.cells());
@@ -61,7 +76,9 @@ RunResult evolve_omp(const Config &config, std::vector<float> eta) {
     // Every output value depends only on the previous step, and no reductions are
     // used, so the result is bitwise identical to the serial solver for any thread
     // count.
-    const double start = omp_get_wtime();
+    snapshot(0);
+    // Evolution time is accumulated between snapshots so file I/O is excluded.
+    auto segment_start = Clock::now();
     for (int step = 1; step <= config.steps; ++step) {
 #pragma omp parallel for schedule(static)
         for (std::size_t cell = 0; cell < cells; ++cell) {
@@ -93,10 +110,17 @@ RunResult evolve_omp(const Config &config, std::vector<float> eta) {
             }
         }
         eta.swap(next);
+        if (on_snapshot && config.snapshot_at(step)) {
+            timing.evolution_ms += ms(segment_start, Clock::now());
+            snapshot(step);
+            segment_start = Clock::now();
+        }
     }
-    const double elapsed_ms = (omp_get_wtime() - start) * 1000.0;
+    timing.evolution_ms += ms(segment_start, Clock::now());
 
-    RunResult result{std::move(eta), elapsed_ms};
+    RunResult result;
+    result.eta = std::move(eta);
+    result.timing = timing;
     result.threads = omp_get_max_threads();
     return result;
 }

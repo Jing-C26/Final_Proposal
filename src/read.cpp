@@ -49,6 +49,11 @@ Config read_config() {
     input.getToIfRequired(config.dt, "dt", config.dt, 0);
     // Output location, resolved by the output module from the working directory.
     input.getToIfRequired(config.output_dir, "output_dir", config.output_dir, 0);
+    // Optional snapshot controls; older input files without them still work.
+    input.getToIfRequired(config.snapshot_interval, "snapshot_interval",
+                          config.snapshot_interval, 2);
+    input.getToIfRequired(config.snapshot_fields, "snapshot_fields",
+                          config.snapshot_fields, 2);
 
     input.check(config.nx > 0, "nx", "must be positive");
     input.check(config.ny > 0, "ny", "must be positive");
@@ -70,6 +75,8 @@ Config read_config() {
     input.check(std::isfinite(config.dt) && config.dt > 0.0f, "dt",
                 "must be finite and positive");
     input.check(!config.output_dir.empty(), "output_dir", "must not be empty");
+    input.check(config.snapshot_interval >= 0, "snapshot_interval",
+                "must be nonnegative (0 disables snapshots)");
 
     errors.throw_if_any();
     validate_config(config);
@@ -81,6 +88,8 @@ void validate_config(const Config &config) {
         throw std::invalid_argument("grid dimensions and q must be positive");
     if (config.steps < 0)
         throw std::invalid_argument("steps must be nonnegative");
+    if (config.snapshot_interval < 0)
+        throw std::invalid_argument("snapshot_interval must be nonnegative");
     if (config.alpha <= 0 || config.beta <= 0 || config.gamma <= 0 ||
         config.kappa <= 0 || config.mobility <= 0 || config.dx <= 0 || config.dt <= 0)
         throw std::invalid_argument(

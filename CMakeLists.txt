@@ -11,6 +11,7 @@ add_library(phasefield_common
     src/output.cpp
     src/postprocess.cpp
     src/cpu_solver.cpp
+    src/driver.cpp
 )
 target_include_directories(phasefield_common PUBLIC include)
 
@@ -21,6 +22,12 @@ else()
 endif()
 add_executable(phasefield_cpu src/main_cpu.cpp)
 target_link_libraries(phasefield_cpu PRIVATE phasefield_common)
+
+# Standalone tool: numerical difference between two raw float32 field files.
+add_executable(phasefield_compare src/compare_main.cpp)
+if(NOT MSVC)
+    target_compile_options(phasefield_compare PRIVATE -O2 -Wall -Wextra -Wpedantic)
+endif()
 
 find_package(OpenMP)
 if(OpenMP_CXX_FOUND)

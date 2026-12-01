@@ -6,14 +6,11 @@
 
 namespace phasefield {
 
-FieldAnalysis analyze_field(const Config &config, const std::vector<float> &eta) {
+double mean_phi(const Config &config, const std::vector<float> &eta) {
     if (eta.size() != config.values())
         throw std::invalid_argument("field size does not match configuration");
 
-    FieldAnalysis analysis;
-    analysis.midplane_phi.reserve(static_cast<std::size_t>(config.nx) * config.ny);
     double total_phi = 0.0;
-
     for (std::size_t cell = 0; cell < config.cells(); ++cell) {
         double phi = 0.0;
         for (int orientation = 0; orientation < config.q; ++orientation) {
@@ -23,7 +20,13 @@ FieldAnalysis analyze_field(const Config &config, const std::vector<float> &eta)
         }
         total_phi += phi;
     }
-    analysis.mean_phi = total_phi / static_cast<double>(config.cells());
+    return total_phi / static_cast<double>(config.cells());
+}
+
+FieldAnalysis analyze_field(const Config &config, const std::vector<float> &eta) {
+    FieldAnalysis analysis;
+    analysis.mean_phi = mean_phi(config, eta);
+    analysis.midplane_phi.reserve(static_cast<std::size_t>(config.nx) * config.ny);
 
     const int z = config.nz / 2;
     for (int y = 0; y < config.ny; ++y) {

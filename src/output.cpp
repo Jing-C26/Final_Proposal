@@ -10,17 +10,6 @@
 namespace phasefield {
 namespace {
 
-void write_final_field(const Config &config, const std::vector<float> &eta) {
-    std::ofstream output(std::filesystem::path(config.output_dir) / "final_eta.f32",
-                         std::ios::binary);
-    if (!output)
-        throw std::runtime_error("cannot open final_eta.f32");
-    output.write(reinterpret_cast<const char *>(eta.data()),
-                 static_cast<std::streamsize>(eta.size() * sizeof(float)));
-    if (!output)
-        throw std::runtime_error("failed while writing final_eta.f32");
-}
-
 void write_midplane_phi(const Config &config, const FieldAnalysis &analysis) {
     const std::size_t expected = static_cast<std::size_t>(config.nx) * config.ny;
     if (analysis.midplane_phi.size() != expected)
@@ -37,8 +26,31 @@ void write_midplane_phi(const Config &config, const FieldAnalysis &analysis) {
         throw std::runtime_error("failed while writing phi_midplane.pgm");
 }
 
+} // namespace
+
+void write_field(const std::string &path, const std::vector<float> &eta) {
+    std::ofstream output(path, std::ios::binary);
+    if (!output)
+        throw std::runtime_error("cannot open " + path);
+    output.write(reinterpret_cast<const char *>(eta.data()),
+                 static_cast<std::streamsize>(eta.size() * sizeof(float)));
+    if (!output)
+        throw std::runtime_error("failed while writing " + path);
+}
+
+void write_field_outputs(const Config &config, const RunResult &result,
+                         const FieldAnalysis &analysis) {
+    if (result.eta.size() != config.values())
+        throw std::invalid_argument("field size does not match configuration");
+    std::filesystem::create_directories(config.output_dir);
+    write_field((std::filesystem::path(config.output_dir) / "final_eta.f32").string(),
+                result.eta);
+    write_midplane_phi(config, analysis);
+}
+
 void write_run_summary(const Config &config, const char *backend,
                        const RunResult &result, const FieldAnalysis &analysis) {
+    const Timing &timing = result.timing;
     std::ostringstream text;
     text << std::setprecision(10) << "backend=" << backend << '\n'
          << "grid=" << config.nx << 'x' << config.ny << 'x' << config.nz << '\n'
@@ -52,28 +64,33 @@ void write_run_summary(const Config &config, const char *backend,
          << "mobility=" << config.mobility << '\n'
          << "dx=" << config.dx << '\n'
          << "dt=" << config.dt << '\n';
+    if (config.snapshot_interval > 0)
+        text << "snapshot_interval=" << config.snapshot_interval << '\n';
     if (result.threads > 0)
         text << "threads=" << result.threads << '\n';
-    text << "evolution_ms=" << result.evolution_ms << '\n'
+
+    // Stage timings in milliseconds. evolution_ms is the time-step loop only,
+    // excluding snapshots and transfers, and is the number to use for speedups.
+    text << "init_ms=" << timing.init_ms << '\n';
+    if (timing.has_device)
+        text << "device_setup_ms=" << timing.device_setup_ms << '\n'
+             << "h2d_ms=" << timing.h2d_ms << '\n';
+    text << "evolution_ms=" << timing.evolution_ms << '\n';
+    if (config.snapshot_interval > 0)
+        text << "snapshot_ms=" << timing.snapshot_ms << '\n';
+    if (timing.has_device)
+        text << "d2h_ms=" << timing.d2h_ms << '\n';
+    text << "analysis_ms=" << timing.analysis_ms << '\n'
+         << "output_ms=" << timing.output_ms << '\n'
+         << "total_ms=" << timing.total_ms << '\n'
          << "mean_phi=" << analysis.mean_phi << '\n';
 
+    std::filesystem::create_directories(config.output_dir);
     std::ofstream output(std::filesystem::path(config.output_dir) / "run_summary.txt");
     if (!output)
         throw std::runtime_error("cannot open run_summary.txt");
     output << text.str();
     std::cout << text.str();
-}
-
-} // namespace
-
-void write_outputs(const Config &config, const char *backend, const RunResult &result,
-                   const FieldAnalysis &analysis) {
-    if (result.eta.size() != config.values())
-        throw std::invalid_argument("field size does not match configuration");
-    std::filesystem::create_directories(config.output_dir);
-    write_final_field(config, result.eta);
-    write_midplane_phi(config, analysis);
-    write_run_summary(config, backend, result, analysis);
 }
 
 } // namespace phasefield
