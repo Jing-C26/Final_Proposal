@@ -25,9 +25,9 @@ COLOR = {"cpu": "tab:gray", "omp": "tab:brown", "naive": "tab:blue",
          "fused_aos": "tab:orange", "fused_soa": "tab:green", "tiled_soa": "tab:red"}
 
 # Fallback for summaries written before the device fields were recorded: the
-# instruction-partition GPU (nvidia-smi: 20475 MiB; peak = 18 Gbps x 160-bit bus).
+# instruction-partition GPU, as reported by cudaGetDeviceProperties on Euler.
 EULER_GPU = {"name": "NVIDIA RTX 4000 Ada Generation",
-             "total_bytes": 20475 * 2**20, "peak_gbs": 360.0}
+             "total_bytes": 20989804544, "peak_gbs": 360.04}
 
 
 def read_keys(path):
