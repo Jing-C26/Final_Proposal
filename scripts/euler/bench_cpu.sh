@@ -1,7 +1,7 @@
 #!/usr/bin/env zsh
 #SBATCH -p instruction
 #SBATCH -J pf-bench-cpu
-#SBATCH -t 0-01:30:00
+#SBATCH -t 0-00:40:00
 #SBATCH -c 32
 #SBATCH -o %x-%j.out -e %x-%j.err
 # CPU baselines: serial and OpenMP over grid size, plus OpenMP strong scaling.

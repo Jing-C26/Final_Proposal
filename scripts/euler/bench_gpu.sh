@@ -1,7 +1,7 @@
 #!/usr/bin/env zsh
 #SBATCH -p instruction
 #SBATCH -J pf-bench-gpu
-#SBATCH -t 0-01:00:00
+#SBATCH -t 0-00:40:00
 #SBATCH --gres=gpu:1 -c 1
 #SBATCH -o %x-%j.out -e %x-%j.err
 # GPU performance sweeps. Each case runs 3 times; plot.py takes the median.
