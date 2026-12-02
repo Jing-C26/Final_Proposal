@@ -54,6 +54,9 @@ Config read_config() {
                           config.snapshot_interval, 2);
     input.getToIfRequired(config.snapshot_fields, "snapshot_fields",
                           config.snapshot_fields, 2);
+    input.getToIfRequired(config.write_field, "write_field", config.write_field, 2);
+    input.getToIfRequired(config.cuda_kernel, "cuda_kernel", config.cuda_kernel, 2);
+    input.getToIfRequired(config.cuda_threads, "cuda_threads", config.cuda_threads, 2);
 
     input.check(config.nx > 0, "nx", "must be positive");
     input.check(config.ny > 0, "ny", "must be positive");
@@ -77,6 +80,12 @@ Config read_config() {
     input.check(!config.output_dir.empty(), "output_dir", "must not be empty");
     input.check(config.snapshot_interval >= 0, "snapshot_interval",
                 "must be nonnegative (0 disables snapshots)");
+    input.check(config.cuda_kernel == "naive" || config.cuda_kernel == "fused_aos" ||
+                    config.cuda_kernel == "fused_soa" || config.cuda_kernel == "tiled_soa",
+                "cuda_kernel", "must be naive, fused_aos, fused_soa, or tiled_soa");
+    input.check(config.cuda_threads >= 32 && config.cuda_threads <= 1024 &&
+                    config.cuda_threads % 32 == 0,
+                "cuda_threads", "must be a multiple of 32 between 32 and 1024");
 
     errors.throw_if_any();
     validate_config(config);

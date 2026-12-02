@@ -26,3 +26,11 @@ output_dir = output
 # snapshot_fields is true.
 snapshot_interval = 0
 snapshot_fields = true
+# false skips final_eta.f32 (nx*ny*nz*q*4 bytes) for benchmarks.
+write_field = true
+
+[CUDA]
+# naive (2 kernels, one thread per value), fused_aos, fused_soa, or tiled_soa
+cuda_kernel = naive
+# threads per block, a multiple of 32 (fused/tiled use 32 x cuda_threads/32 blocks)
+cuda_threads = 256

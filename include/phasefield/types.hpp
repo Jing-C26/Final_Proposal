@@ -31,6 +31,13 @@ struct Config {
     // written when snapshot_fields is true.
     int snapshot_interval = 0;
     bool snapshot_fields = true;
+    // false skips final_eta.f32, which is nx*ny*nz*q*4 bytes, for benchmark runs.
+    bool write_field = true;
+
+    // CUDA only: kernel variant (naive, fused_aos, fused_soa, tiled_soa) and
+    // threads per block (a multiple of 32, at most 1024).
+    std::string cuda_kernel = "naive";
+    int cuda_threads = 256;
 
     std::size_t cells() const;
     std::size_t values() const;
@@ -54,10 +61,20 @@ struct Timing {
     bool has_device = false;      // true for GPU backends
 };
 
+// GPU properties and memory use, filled by the CUDA backend.
+struct DeviceInfo {
+    std::string name;
+    std::size_t total_bytes = 0;     // device memory capacity
+    std::size_t allocated_bytes = 0; // field buffers allocated by this run
+    std::size_t free_bytes = 0;      // free device memory after allocation
+    double peak_bandwidth_gbs = 0.0; // theoretical DRAM bandwidth
+};
+
 struct RunResult {
     std::vector<float> eta;
     Timing timing;
     int threads = 0; // CPU threads used; 0 when not applicable
+    DeviceInfo device;
 };
 
 struct FieldAnalysis {

@@ -25,6 +25,19 @@ The OpenMP thread count comes from `OMP_NUM_THREADS` and is recorded as `threads
 
 The output directory is set by `output_dir` in `phasefield.in`.
 
+### CUDA kernel variants
+
+`cuda_kernel` in `phasefield.in` selects the CUDA update (all give the same result):
+
+| Value | Kernels per step | Layout | Notes |
+|---|---|---|---|
+| `naive` | 2 | cell-major `cell*q + o` | per-cell sum of squares, then one thread per value |
+| `fused_aos` | 1 | cell-major | one thread per cell updates all q values; strided loads |
+| `fused_soa` | 1 | orientation-major `o*cells + cell` | coalesced loads |
+| `tiled_soa` | 1 | orientation-major | `fused_soa` plus a shared-memory x/y tile with periodic halo |
+
+`cuda_threads` sets threads per block (multiple of 32; fused/tiled use 32 x `cuda_threads/32` blocks). Set `write_field = false` to skip `final_eta.f32` in benchmark runs. CUDA runs also record the device name, memory, and peak bandwidth in `run_summary.txt`.
+
 ## Outputs
 
 | File | Contents |

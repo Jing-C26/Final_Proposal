@@ -43,8 +43,9 @@ void write_field_outputs(const Config &config, const RunResult &result,
     if (result.eta.size() != config.values())
         throw std::invalid_argument("field size does not match configuration");
     std::filesystem::create_directories(config.output_dir);
-    write_field((std::filesystem::path(config.output_dir) / "final_eta.f32").string(),
-                result.eta);
+    if (config.write_field)
+        write_field((std::filesystem::path(config.output_dir) / "final_eta.f32").string(),
+                    result.eta);
     write_midplane_phi(config, analysis);
 }
 
