@@ -14,11 +14,11 @@ nvidia-smi --query-gpu=name,memory.total --format=csv
 R=results/memlimit
 
 for k in naive fused_soa; do
-    for n in 256 320 384 416 448 480 512 544 576 640; do
+    for n in 256 320 384 416 448 464 480 496 512 544; do
         run_case "$R/n/n$n-$k" phasefield_cuda nx=$n ny=$n nz=$n q=20 steps=5 \
             cuda_kernel=$k || break
     done
-    for q in 64 128 192 256 320 384 448 512; do
+    for q in 128 256 512 768 1024 1088 1152 1216 1280; do
         run_case "$R/q/q$q-$k" phasefield_cuda nx=128 ny=128 nz=128 q=$q steps=5 \
             cuda_kernel=$k || break
     done

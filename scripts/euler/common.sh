@@ -5,8 +5,11 @@ set -eu
 cd "${SLURM_SUBMIT_DIR:-$PWD}"
 ROOT="$PWD"
 
-# Module names on Euler; check with `module avail gcc cuda cmake` if a load fails.
-module load gcc/13.1.0 nvidia/cuda/12.2.0 cmake
+# CUDA 12.2 supports host GCC up to 12.x, so gcc/12.2.0 (13.x is rejected by nvcc).
+module load gcc/12.2.0 nvidia/cuda/12.2.0 cmake
+
+# Instruction-partition GPUs are RTX 4000 Ada (sm_89). Override with CUDA_ARCH=...
+CUDA_ARCH="${CUDA_ARCH:-89}"
 
 # Load CUDA modules at context creation so first-launch overhead lands in
 # device_setup_ms instead of evolution_ms.

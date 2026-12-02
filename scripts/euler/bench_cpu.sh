@@ -2,7 +2,7 @@
 #SBATCH -p instruction
 #SBATCH -J pf-bench-cpu
 #SBATCH -t 0-01:30:00
-#SBATCH -c 16
+#SBATCH -c 32
 #SBATCH -o %x-%j.out -e %x-%j.err
 # CPU baselines: serial and OpenMP over grid size, plus OpenMP strong scaling.
 source scripts/euler/common.sh
@@ -22,7 +22,7 @@ for n in 32 64 96 128 160 192 224 256; do
 done
 
 # 2. OpenMP strong scaling at 128^3, Q = 20.
-for t in 1 2 4 8 12 16; do
+for t in 1 2 4 8 16 24 32; do
     for rep in 1 2 3; do
         export OMP_NUM_THREADS=$t
         run_case "$R/threads/t$t-r$rep" phasefield_omp \

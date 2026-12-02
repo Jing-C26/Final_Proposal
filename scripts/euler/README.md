@@ -13,4 +13,4 @@ sbatch scripts/euler/profile.sh    # nsys / ncu profiles
 
 Copy `results/` back and run `python scripts/plot.py` to write `results/summary.csv` and `results/figures/`.
 
-Shared setup (modules, build, `run_case` helper) is in `common.sh`. Set `CUDA_ARCH` (e.g. `CUDA_ARCH=61 sbatch ...`) to build for a specific GPU architecture.
+Shared setup (modules, build, `run_case` helper) is in `common.sh`. `CUDA_ARCH` defaults to 89 (RTX 4000 Ada on the instruction partition); override with e.g. `CUDA_ARCH=86 sbatch ...`.
