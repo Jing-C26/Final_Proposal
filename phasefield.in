@@ -26,3 +26,6 @@ output_dir = output
 # snapshot_fields is true.
 snapshot_interval = 0
 snapshot_fields = true
+# Enable signed-byte snapshots for phasefield_grains track.
+snapshot_orientations = false
+orientation_min_eta = 0.5

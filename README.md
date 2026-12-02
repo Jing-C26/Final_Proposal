@@ -34,6 +34,7 @@ The output directory is set by `output_dir` in `phasefield.in`.
 | `run_summary.txt` | Parameters, stage timings, and mean φ |
 | `snapshots.csv` | `step,time,mean_phi` at every snapshot (only when snapshots are enabled) |
 | `snapshot_<step>.f32` | Full field at every snapshot, same layout as `final_eta.f32` (only when `snapshot_fields = true`) |
+| `snapshot_<step>.i8` | One signed byte per voxel in `[z,y,x]` order (only when `snapshot_orientations = true`). Background is `-1` and channels are zero-based. |
 
 ### Stage timings in `run_summary.txt`
 
@@ -53,7 +54,7 @@ All times are wall-clock milliseconds.
 
 ### Snapshots
 
-Set `snapshot_interval` in `phasefield.in` to record the state every N steps (0 disables snapshots). Step 0 and every multiple of N are logged to `snapshots.csv`. Set `snapshot_fields = false` to keep only the CSV log, since each field file is `nx*ny*nz*q*4` bytes.
+Set `snapshot_interval` in `phasefield.in` to record the state every N steps (0 disables snapshots). Step 0 and every multiple of N are logged to `snapshots.csv`. The CUDA solver calculates snapshot mean φ on the GPU. Set `snapshot_fields = false` and `snapshot_orientations = true` to save only the log and byte-sized orientation snapshots. The latter support up to 128 channels. Set `orientation_min_eta` to choose the minimum dominant amplitude (default 0.5). The solver always writes the full final field.
 
 ## Comparing two fields
 
@@ -72,6 +73,84 @@ for f in cpu_out/snapshot_*.f32; do
     echo "$(basename "$f"): $(./build/phasefield_compare "$f" "cuda_out/$(basename "$f")" | grep max_abs_diff=)"
 done
 ```
+
+## Grain tracking
+
+When CUDA is available, CMake also builds the standalone `phasefield_grains`
+analyzer. Set a positive `snapshot_interval` and enable `snapshot_orientations`
+or `snapshot_fields` in `phasefield.in`. After the solver finishes, track
+across the saved frames with:
+
+```bash
+./build/phasefield_grains track output grain_tracking
+```
+
+The analyzer reads grid dimensions and frame times from the run and writes
+`grains.csv` and `events.csv` to the new output directory. Add
+`--export-steps 100,200` to save three-dimensional persistent ID maps for
+selected saved steps.
+
+### Tracking images
+
+Generate a PNG for each saved step and a GIF of the same fixed cross-section:
+
+```bash
+python -m pip install numpy "Pillow>=10.1"
+python tools/render_grain_tracking.py output tracking_xy32 --analyzer ./build/phasefield_grains --plane xy --index 32
+```
+
+Select `--plane xy`, `xz`, or `yz` and a zero-based layer index. Select
+`--format png` or `--format gif` for one image format. The default is both.
+The output includes the tracking CSVs and `slice_grains.csv`, which lists
+every grain intersecting the section at each saved step. Image colors encode
+orientation channels using a separate color bar, and text labels show the
+persistent grain IDs. Each frame shows the slice position and step.
+Rendered boundaries are softened for display. Increase `--pixels` for a
+crowded section.
+
+Repeat `--slice` to render several sections from one run of the analyzer:
+
+```bash
+python tools/render_grain_tracking.py output tracking_sections --analyzer ./build/phasefield_grains \
+    --slice xy:40 --slice xy:90 --slice xz:60
+```
+
+Each section gets a directory (`xy_40`, `xy_90`, and `xz_60` in this
+example). The grain and event CSVs are shared at the top level.
+
+### Reuse saved 3D tracking data
+
+To select sections later, save the full persistent label map for each
+tracked frame once:
+
+```bash
+./build/phasefield_grains track output tracking_3d --export-steps all
+python tools/render_grain_tracking.py tracking_3d images_xy90 --from-tracking --slice xy:90
+python tools/render_grain_tracking.py tracking_3d images_yz60 --from-tracking --slice yz:60
+```
+
+The rendering commands read the saved volumes and CSVs. They can run on a
+machine with NumPy and Pillow, independent of the CUDA analyzer and the
+solver output. Full label maps use eight bytes per voxel per saved frame.
+
+To analyze one snapshot independently:
+
+```bash
+./build/phasefield_grains output/snapshot_00000800.f32 180 180 180 20 grains_800
+```
+
+The arguments after the snapshot are `nx ny nz q output_prefix`.
+See the [analysis notes](docs/GRAIN_TRACKING.md) for the output formats.
+
+The separate Python/SciPy tool is available as a CPU reference:
+
+```bash
+python -m pip install numpy scipy
+python tools/track_grains.py output
+```
+
+The Python reference reads full `.f32` snapshots and writes to
+`output/grain_tracking/` by default.
 
 ## Test case
 

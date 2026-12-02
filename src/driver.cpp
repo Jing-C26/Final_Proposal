@@ -37,15 +37,19 @@ class SnapshotWriter {
         log_ << "step,time,mean_phi\n" << std::setprecision(10);
     }
 
-    void operator()(int step, const std::vector<float> &eta) {
+    void operator()(int step, const SnapshotData &data) {
         log_ << step << ',' << static_cast<double>(step) * config_.dt << ','
-             << mean_phi(config_, eta) << '\n';
+             << data.mean_phi << '\n';
         if (!log_)
             throw std::runtime_error("failed while writing snapshots.csv");
-        if (config_.snapshot_fields) {
+        if (data.field || data.orientations) {
             char name[32];
-            std::snprintf(name, sizeof(name), "snapshot_%08d.f32", step);
-            write_field((std::filesystem::path(config_.output_dir) / name).string(), eta);
+            std::snprintf(name, sizeof(name), "snapshot_%08d", step);
+            const auto stem = std::filesystem::path(config_.output_dir) / name;
+            if (data.field)
+                write_field(stem.string() + ".f32", *data.field);
+            if (data.orientations)
+                write_orientations(stem.string() + ".i8", *data.orientations);
         }
     }
 
@@ -73,8 +77,8 @@ int run_program(int argc, const char *backend, Solver solver) {
         SnapshotCallback on_snapshot;
         if (config.snapshot_interval > 0) {
             auto writer = std::make_shared<SnapshotWriter>(config);
-            on_snapshot = [writer](int step, const std::vector<float> &eta) {
-                (*writer)(step, eta);
+            on_snapshot = [writer](int step, const SnapshotData &data) {
+                (*writer)(step, data);
             };
         }
         RunResult result = solver(config, std::move(initial), on_snapshot);

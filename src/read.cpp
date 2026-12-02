@@ -54,6 +54,10 @@ Config read_config() {
                           config.snapshot_interval, 2);
     input.getToIfRequired(config.snapshot_fields, "snapshot_fields",
                           config.snapshot_fields, 2);
+    input.getToIfRequired(config.snapshot_orientations, "snapshot_orientations",
+                          config.snapshot_orientations, 2);
+    input.getToIfRequired(config.orientation_min_eta, "orientation_min_eta",
+                          config.orientation_min_eta, 2);
 
     input.check(config.nx > 0, "nx", "must be positive");
     input.check(config.ny > 0, "ny", "must be positive");
@@ -90,6 +94,10 @@ void validate_config(const Config &config) {
         throw std::invalid_argument("steps must be nonnegative");
     if (config.snapshot_interval < 0)
         throw std::invalid_argument("snapshot_interval must be nonnegative");
+    if (!std::isfinite(config.orientation_min_eta) || config.orientation_min_eta < 0.0f)
+        throw std::invalid_argument("orientation_min_eta must be finite and nonnegative");
+    if (config.snapshot_interval > 0 && config.snapshot_orientations && config.q > 128)
+        throw std::invalid_argument("orientation snapshots support at most 128 channels");
     if (config.alpha <= 0 || config.beta <= 0 || config.gamma <= 0 ||
         config.kappa <= 0 || config.mobility <= 0 || config.dx <= 0 || config.dt <= 0)
         throw std::invalid_argument(

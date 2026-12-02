@@ -31,6 +31,8 @@ struct Config {
     // written when snapshot_fields is true.
     int snapshot_interval = 0;
     bool snapshot_fields = true;
+    bool snapshot_orientations = false;
+    float orientation_min_eta = 0.5f;
 
     std::size_t cells() const;
     std::size_t values() const;
@@ -65,7 +67,13 @@ struct FieldAnalysis {
     std::vector<unsigned char> midplane_phi;
 };
 
-// Called by a solver with the current host field at every snapshot step.
-using SnapshotCallback = std::function<void(int step, const std::vector<float> &eta)>;
+struct SnapshotData {
+    double mean_phi;
+    const std::vector<float> *field = nullptr;
+    const std::vector<std::int8_t> *orientations = nullptr;
+};
+
+// Buffers are borrowed for the duration of the callback.
+using SnapshotCallback = std::function<void(int step, const SnapshotData &data)>;
 
 } // namespace phasefield

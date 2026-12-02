@@ -1,6 +1,7 @@
 #include "phasefield/read.hpp"
 #include "phasefield/cpu_solver.hpp"
 #include "phasefield/model.hpp"
+#include "phasefield/postprocess.hpp"
 
 #include <chrono>
 #include <stdexcept>
@@ -59,7 +60,7 @@ RunResult evolve_cpu(const Config &config, std::vector<float> eta,
         if (!on_snapshot || !config.snapshot_at(step))
             return;
         const auto begin = Clock::now();
-        on_snapshot(step, eta);
+        emit_host_snapshot(config, step, eta, on_snapshot);
         timing.snapshot_ms += ms(begin, Clock::now());
     };
 

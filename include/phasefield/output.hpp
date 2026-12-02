@@ -17,5 +17,6 @@ void write_run_summary(const Config &config, const char *backend,
 
 // Writes one raw float32 field, in the same layout as final_eta.f32.
 void write_field(const std::string &path, const std::vector<float> &eta);
+void write_orientations(const std::string &path, const std::vector<std::int8_t> &orientations);
 
 } // namespace phasefield

@@ -60,6 +60,15 @@ if(CMAKE_CUDA_COMPILER)
     target_compile_options(phasefield_cuda PRIVATE
         $<$<COMPILE_LANGUAGE:CUDA>:-O3>
     )
+    add_executable(phasefield_grains src/grains_main.cu src/grain_tracking.cpp)
+    target_link_libraries(phasefield_grains PRIVATE CUDA::cudart)
+    set_target_properties(phasefield_grains PROPERTIES
+        CUDA_STANDARD 17
+        CUDA_STANDARD_REQUIRED ON
+    )
+    target_compile_options(phasefield_grains PRIVATE
+        $<$<COMPILE_LANGUAGE:CUDA>:-O3>
+    )
 else()
     message(STATUS "CUDA compiler not found: building the CPU reference only")
 endif()

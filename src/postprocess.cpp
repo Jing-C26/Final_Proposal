@@ -23,6 +23,26 @@ double mean_phi(const Config &config, const std::vector<float> &eta) {
     return total_phi / static_cast<double>(config.cells());
 }
 
+void emit_host_snapshot(const Config &config, int step, const std::vector<float> &eta,
+                        const SnapshotCallback &on_snapshot) {
+    std::vector<std::int8_t> orientations;
+    if (config.snapshot_orientations) {
+        orientations.resize(config.cells(), -1);
+        for (std::size_t cell = 0; cell < orientations.size(); ++cell) {
+            const float *values = eta.data() + cell * config.q;
+            if (!std::all_of(values, values + config.q, [](float value) {
+                    return std::isfinite(value);
+                }))
+                throw std::runtime_error("non-finite eta in orientation snapshot");
+            const float *winner = std::max_element(values, values + config.q);
+            if (*winner >= config.orientation_min_eta)
+                orientations[cell] = static_cast<std::int8_t>(winner - values);
+        }
+    }
+    on_snapshot(step, {mean_phi(config, eta), config.snapshot_fields ? &eta : nullptr,
+                       config.snapshot_orientations ? &orientations : nullptr});
+}
+
 FieldAnalysis analyze_field(const Config &config, const std::vector<float> &eta) {
     FieldAnalysis analysis;
     analysis.mean_phi = mean_phi(config, eta);

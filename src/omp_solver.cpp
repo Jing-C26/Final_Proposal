@@ -1,5 +1,6 @@
 #include "phasefield/omp_solver.hpp"
 #include "phasefield/model.hpp"
+#include "phasefield/postprocess.hpp"
 #include "phasefield/read.hpp"
 
 #include <omp.h>
@@ -63,14 +64,15 @@ RunResult evolve_omp(const Config &config, std::vector<float> eta,
         if (!on_snapshot || !config.snapshot_at(step))
             return;
         const auto begin = Clock::now();
-        on_snapshot(step, eta);
+        emit_host_snapshot(config, step, eta, on_snapshot);
         timing.snapshot_ms += ms(begin, Clock::now());
     };
 
     std::vector<float> next(config.values());
     std::vector<float> sum_squares(config.cells());
     const ModelParameters model = model_parameters(config);
-    const std::size_t cells = config.cells();
+    const auto cells = static_cast<std::ptrdiff_t>(config.cells());
+    const auto rows = static_cast<std::ptrdiff_t>(config.ny) * config.nz;
     const int q = config.q;
 
     // Every output value depends only on the previous step, and no reductions are
@@ -81,7 +83,7 @@ RunResult evolve_omp(const Config &config, std::vector<float> eta,
     auto segment_start = Clock::now();
     for (int step = 1; step <= config.steps; ++step) {
 #pragma omp parallel for schedule(static)
-        for (std::size_t cell = 0; cell < cells; ++cell) {
+        for (std::ptrdiff_t cell = 0; cell < cells; ++cell) {
             float sum = 0.0f;
             for (int orientation = 0; orientation < q; ++orientation) {
                 const float value = eta[cell * static_cast<std::size_t>(q) + orientation];
@@ -90,22 +92,22 @@ RunResult evolve_omp(const Config &config, std::vector<float> eta,
             sum_squares[cell] = sum;
         }
 
-#pragma omp parallel for collapse(2) schedule(static)
-        for (int z = 0; z < config.nz; ++z) {
-            for (int y = 0; y < config.ny; ++y) {
-                for (int x = 0; x < config.nx; ++x) {
-                    const std::size_t cell = cell_index(config, x, y, z);
-                    for (int orientation = 0; orientation < q; ++orientation) {
-                        const std::size_t index =
-                            cell * static_cast<std::size_t>(q) + orientation;
-                        const float value = eta[index];
-                        const float laplacian =
-                            periodic_laplacian(config, eta, x, y, z, orientation) *
-                            model.inverse_dx2;
-                        const float other_squares = sum_squares[cell] - value * value;
-                        next[index] =
-                            explicit_euler_update(model, value, other_squares, laplacian);
-                    }
+#pragma omp parallel for schedule(static)
+        for (std::ptrdiff_t row = 0; row < rows; ++row) {
+            const int y = static_cast<int>(row % config.ny);
+            const int z = static_cast<int>(row / config.ny);
+            for (int x = 0; x < config.nx; ++x) {
+                const std::size_t cell = cell_index(config, x, y, z);
+                for (int orientation = 0; orientation < q; ++orientation) {
+                    const std::size_t index =
+                        cell * static_cast<std::size_t>(q) + orientation;
+                    const float value = eta[index];
+                    const float laplacian =
+                        periodic_laplacian(config, eta, x, y, z, orientation) *
+                        model.inverse_dx2;
+                    const float other_squares = sum_squares[cell] - value * value;
+                    next[index] =
+                        explicit_euler_update(model, value, other_squares, laplacian);
                 }
             }
         }

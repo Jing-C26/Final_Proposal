@@ -26,16 +26,25 @@ void write_midplane_phi(const Config &config, const FieldAnalysis &analysis) {
         throw std::runtime_error("failed while writing phi_midplane.pgm");
 }
 
-} // namespace
-
-void write_field(const std::string &path, const std::vector<float> &eta) {
+template <typename T>
+void write_binary(const std::string &path, const std::vector<T> &values) {
     std::ofstream output(path, std::ios::binary);
     if (!output)
         throw std::runtime_error("cannot open " + path);
-    output.write(reinterpret_cast<const char *>(eta.data()),
-                 static_cast<std::streamsize>(eta.size() * sizeof(float)));
+    output.write(reinterpret_cast<const char *>(values.data()),
+                 static_cast<std::streamsize>(values.size() * sizeof(T)));
     if (!output)
         throw std::runtime_error("failed while writing " + path);
+}
+
+} // namespace
+
+void write_field(const std::string &path, const std::vector<float> &eta) {
+    write_binary(path, eta);
+}
+
+void write_orientations(const std::string &path, const std::vector<std::int8_t> &orientations) {
+    write_binary(path, orientations);
 }
 
 void write_field_outputs(const Config &config, const RunResult &result,
@@ -63,9 +72,13 @@ void write_run_summary(const Config &config, const char *backend,
          << "kappa=" << config.kappa << '\n'
          << "mobility=" << config.mobility << '\n'
          << "dx=" << config.dx << '\n'
-         << "dt=" << config.dt << '\n';
-    if (config.snapshot_interval > 0)
-        text << "snapshot_interval=" << config.snapshot_interval << '\n';
+         << "dt=" << config.dt << '\n'
+         << "snapshot_interval=" << config.snapshot_interval << '\n';
+    if (config.snapshot_interval > 0) {
+        text << "snapshot_fields=" << (config.snapshot_fields ? "true" : "false") << '\n';
+        if (config.snapshot_orientations)
+            text << "orientation_min_eta=" << config.orientation_min_eta << '\n';
+    }
     if (result.threads > 0)
         text << "threads=" << result.threads << '\n';
 

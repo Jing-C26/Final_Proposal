@@ -15,10 +15,6 @@ struct DeviceGrid {
     int q;
 };
 
-__device__ inline std::size_t cell_index(const DeviceGrid &grid, int x, int y, int z) {
-    return (static_cast<std::size_t>(z) * grid.ny + y) * grid.nx + x;
-}
-
 __global__ void compute_sum_squares(const float *eta, float *sum_squares,
                                     std::size_t cells, int q) {
     const std::size_t cell =
@@ -33,40 +29,39 @@ __global__ void compute_sum_squares(const float *eta, float *sum_squares,
     sum_squares[cell] = sum;
 }
 
+template <typename Index>
 __global__ void evolve_step(const float *eta, float *next, const float *sum_squares,
-                            std::size_t values, DeviceGrid grid, ModelParameters model) {
-    const std::size_t index =
-        static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+                            Index values, DeviceGrid grid, ModelParameters model) {
+    const Index index = static_cast<Index>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (index >= values)
         return;
 
-    const int orientation = static_cast<int>(index % grid.q);
-    const std::size_t cell = index / grid.q;
+    const Index cell = index / grid.q;
+    const Index row = cell / grid.nx;
     const int x = static_cast<int>(cell % grid.nx);
-    const int y = static_cast<int>((cell / grid.nx) % grid.ny);
-    const int z =
-        static_cast<int>(cell / (static_cast<std::size_t>(grid.nx) * grid.ny));
-    const int xm = grid.nx == 1 ? x : (x + grid.nx - 1) % grid.nx;
-    const int xp = grid.nx == 1 ? x : (x + 1) % grid.nx;
-    const int ym = grid.ny == 1 ? y : (y + grid.ny - 1) % grid.ny;
-    const int yp = grid.ny == 1 ? y : (y + 1) % grid.ny;
-    const int zm = grid.nz == 1 ? z : (z + grid.nz - 1) % grid.nz;
-    const int zp = grid.nz == 1 ? z : (z + 1) % grid.nz;
+    const int y = static_cast<int>(row % grid.ny);
+    const int z = static_cast<int>(row / grid.ny);
+    const Index sx = grid.q;
+    const Index sy = sx * grid.nx;
+    const Index sz = sy * grid.ny;
 
     const float value = eta[index];
     float laplacian = 0.0f;
-    if (grid.nx > 1)
-        laplacian += eta[cell_index(grid, xm, y, z) * grid.q + orientation] +
-                     eta[cell_index(grid, xp, y, z) * grid.q + orientation] -
-                     2.0f * value;
-    if (grid.ny > 1)
-        laplacian += eta[cell_index(grid, x, ym, z) * grid.q + orientation] +
-                     eta[cell_index(grid, x, yp, z) * grid.q + orientation] -
-                     2.0f * value;
-    if (grid.nz > 1)
-        laplacian += eta[cell_index(grid, x, y, zm) * grid.q + orientation] +
-                     eta[cell_index(grid, x, y, zp) * grid.q + orientation] -
-                     2.0f * value;
+    if (grid.nx > 1) {
+        const Index wrap = sx * (grid.nx - 1);
+        laplacian += eta[x == 0 ? index + wrap : index - sx] +
+                     eta[x == grid.nx - 1 ? index - wrap : index + sx] - 2.0f * value;
+    }
+    if (grid.ny > 1) {
+        const Index wrap = sy * (grid.ny - 1);
+        laplacian += eta[y == 0 ? index + wrap : index - sy] +
+                     eta[y == grid.ny - 1 ? index - wrap : index + sy] - 2.0f * value;
+    }
+    if (grid.nz > 1) {
+        const Index wrap = sz * (grid.nz - 1);
+        laplacian += eta[z == 0 ? index + wrap : index - sz] +
+                     eta[z == grid.nz - 1 ? index - wrap : index + sz] - 2.0f * value;
+    }
     laplacian *= model.inverse_dx2;
 
     const float other_squares = sum_squares[cell] - value * value;
