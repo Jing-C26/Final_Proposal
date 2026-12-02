@@ -69,6 +69,14 @@ void write_run_summary(const Config &config, const char *backend,
         text << "snapshot_interval=" << config.snapshot_interval << '\n';
     if (result.threads > 0)
         text << "threads=" << result.threads << '\n';
+    if (timing.has_device)
+        text << "cuda_kernel=" << config.cuda_kernel << '\n'
+             << "cuda_threads=" << config.cuda_threads << '\n'
+             << "device_name=" << result.device.name << '\n'
+             << "device_total_bytes=" << result.device.total_bytes << '\n'
+             << "device_allocated_bytes=" << result.device.allocated_bytes << '\n'
+             << "device_free_bytes=" << result.device.free_bytes << '\n'
+             << "device_peak_bandwidth_gbs=" << result.device.peak_bandwidth_gbs << '\n';
 
     // Stage timings in milliseconds. evolution_ms is the time-step loop only,
     // excluding snapshots and transfers, and is the number to use for speedups.

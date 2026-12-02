@@ -21,25 +21,52 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 KERNELS = ["naive", "fused_aos", "fused_soa", "tiled_soa"]
+COLOR = {"cpu": "tab:gray", "omp": "tab:brown", "naive": "tab:blue",
+         "fused_aos": "tab:orange", "fused_soa": "tab:green", "tiled_soa": "tab:red"}
+
+# Fallback for summaries written before the device fields were recorded: the
+# instruction-partition GPU (nvidia-smi: 20475 MiB; peak = 18 Gbps x 160-bit bus).
+EULER_GPU = {"name": "NVIDIA RTX 4000 Ada Generation",
+             "total_bytes": 20475 * 2**20, "peak_gbs": 360.0}
+
+
+def read_keys(path):
+    """key=value pairs; later keys win, as in phasefield.in."""
+    row = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            line = line.split("#", 1)[0]
+            if "=" in line:
+                key, value = line.split("=", 1)
+                row[key.strip()] = value.strip()
+    return row
 
 
 def read_summary(path):
-    row = {}
-    for line in path.read_text().splitlines():
-        if "=" in line:
-            key, value = line.split("=", 1)
-            row[key] = value
+    row = read_keys(path)
+    inputs = read_keys(path.parent / "phasefield.in")
+    cuda = row["backend"] == "cuda"
     nx, ny, nz = (int(v) for v in row["grid"].split("x"))
     q, steps = int(row["q"]), int(row["steps"])
     ms = float(row["evolution_ms"])
     values = nx * ny * nz * q
+    kernel = row.get("cuda_kernel", inputs.get("cuda_kernel", "naive"))
+    if not cuda:
+        kernel = "omp" if row["backend"] == "openmp" else row["backend"]
+    if cuda and "device_allocated_bytes" not in row:
+        row["device_name"] = EULER_GPU["name"]
+        row["device_total_bytes"] = EULER_GPU["total_bytes"]
+        row["device_peak_bandwidth_gbs"] = EULER_GPU["peak_gbs"]
+        row["device_allocated_bytes"] = 2 * values * 4 + (
+            nx * ny * nz * 4 if kernel == "naive" else 0)
     out = {
         "group": path.parent.parent.name,  # e.g. size, q, block, threads
         "experiment": path.parent.parent.parent.name,  # e.g. bench_gpu
         "backend": row["backend"],
-        "kernel": row.get("cuda_kernel", row["backend"]),
+        "kernel": kernel,
         "threads": int(row.get("threads", 0)),
-        "cuda_threads": int(row.get("cuda_threads", 0)),
+        "cuda_threads": int(row.get("cuda_threads", inputs.get("cuda_threads", 256)))
+        if cuda else 0,
         "n": nx,
         "q": q,
         "steps": steps,
@@ -111,7 +138,7 @@ def main():
         for k in ["cpu", "omp"] + KERNELS:
             pts = sorted((r["n"], r["ms_per_step"]) for r in size_rows if r["kernel"] == k)
             if pts:
-                ax.plot(*zip(*pts), marker="o", label=k)
+                ax.plot(*zip(*pts), marker="o", label=k, color=COLOR[k])
         ax.set(xscale="log", yscale="log", xlabel="grid edge N (N^3 cells, Q = 20)",
                ylabel="time per step (ms)", title=f"Time per step ({device})")
         ax.legend()
@@ -126,7 +153,7 @@ def main():
                 pts = sorted((r["n"], serial[r["n"]] / r["ms_per_step"])
                              for r in size_rows if r["kernel"] == k and r["n"] in serial)
                 if pts:
-                    ax.plot(*zip(*pts), marker="o", label=k)
+                    ax.plot(*zip(*pts), marker="o", label=k, color=COLOR[k])
             ax.set(yscale="log", xlabel="grid edge N (Q = 20)",
                    ylabel="speedup over serial CPU", title="Speedup vs serial CPU")
             ax.legend()
@@ -140,7 +167,7 @@ def main():
         for k in KERNELS:
             pts = sorted((r["n"], r["effective_gbs"]) for r in rows_bw if r["kernel"] == k)
             if pts:
-                ax.plot(*zip(*pts), marker="o", label=k)
+                ax.plot(*zip(*pts), marker="o", label=k, color=COLOR[k])
         if peak:
             ax.axhline(peak, color="black", linestyle="--", label=f"peak {peak:.0f} GB/s")
         ax.set(xlabel="grid edge N (Q = 20)", ylabel="effective bandwidth (GB/s)",
@@ -161,7 +188,7 @@ def main():
         for k in KERNELS:
             pts = sorted((r[field], r["ms_per_step"]) for r in sel if r["kernel"] == k)
             if pts:
-                ax.plot(*zip(*pts), marker="o", label=k)
+                ax.plot(*zip(*pts), marker="o", label=k, color=COLOR[k])
         ax.set(xlabel=xlabel, ylabel="time per step (ms)")
         if group == "block":
             ax.set_xscale("log", base=2)
@@ -217,9 +244,9 @@ def main():
         for k, pts in series.items():
             pts.sort()
             steps = [p[0] for p in pts]
-            ax.plot(steps, [max(p[1], 1e-12) for p in pts], marker=".", label=f"{k} max")
+            ax.plot(steps, [max(p[1], 1e-12) for p in pts], marker=".", label=f"{k} max", color=COLOR[k])
             ax.plot(steps, [max(p[2], 1e-12) for p in pts], linestyle="--",
-                    label=f"{k} RMS")
+                    label=f"{k} RMS", color=COLOR[k])
         ax.set(yscale="log", xlabel="time step", ylabel="|CUDA - CPU|",
                title="CPU/GPU field difference over time (48^3, Q = 20)")
         ax.legend(fontsize=8)
