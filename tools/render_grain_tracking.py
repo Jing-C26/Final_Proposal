@@ -283,6 +283,9 @@ def main():
                 frame_count = render_report(sections, dest, args, (plane, index), grains_by_step, colors)
             for name in ("grains.csv", "events.csv"):
                 shutil.copyfile(tracking / name, report / name)
+            parameters = tracking / "tracking_parameters.txt"
+            if parameters.is_file():
+                shutil.copyfile(parameters, report / parameters.name)
             report.rename(args.output_dir)
         print(f"Wrote {frame_count} saved frames for each of {len(slices)} slice(s) to {args.output_dir}")
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:

@@ -150,6 +150,23 @@ Run read_run(const std::filesystem::path &directory, std::optional<float> reques
     return run;
 }
 
+void write_parameters(const std::filesystem::path &directory, const Run &run,
+                      int min_voxels, int min_overlap) {
+    std::ofstream out;
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    out.open(directory / "tracking_parameters.txt");
+    out << std::setprecision(std::numeric_limits<double>::max_digits10)
+        << "grid=" << run.nx << 'x' << run.ny << 'x' << run.nz << '\n'
+        << "q=" << run.q << '\n'
+        << "dx=" << run.dx << '\n'
+        << "min_eta=" << run.min_eta << '\n'
+        << "min_voxels=" << min_voxels << '\n'
+        << "min_overlap=" << min_overlap << '\n'
+        << "connectivity=periodic 6-neighbor\n"
+        << "frames=" << run.frames.size() << '\n';
+    out.close();
+}
+
 Lineage::Lineage(const std::filesystem::path &directory, double dx)
     : grains_(directory / "grains.csv"), events_(directory / "events.csv"), dx_(dx) {
     grains_.exceptions(std::ios::failbit | std::ios::badbit);

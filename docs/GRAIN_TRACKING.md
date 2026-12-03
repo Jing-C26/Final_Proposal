@@ -17,9 +17,11 @@ orientation in both snapshots, the analyzer forms a pair of component
 labels and counts identical pairs on the GPU. C++ uses the resulting
 overlap counts and grain sizes to match IDs and write the lineage.
 
-By default, the new output directory contains only `grains.csv` and
-`events.csv`. These contain persistent IDs, orientation, voxel count,
+By default, the new output directory contains `grains.csv`, `events.csv`,
+and `tracking_parameters.txt`. The CSVs contain persistent IDs, orientation, voxel count,
 volume, equivalent radius, change in size and the lineage events.
+The parameters file records the actual threshold, minimum grain size and
+overlap, connectivity, grid, and number of saved frames.
 Optional arguments are `--min-eta`, `--min-voxels`, `--min-overlap`, and
 `--export-steps 100,200`. Exported `grain_ids_<step>.i64` maps contain
 little-endian int64 persistent IDs in `[z,y,x]` order, with 0 for
@@ -42,7 +44,7 @@ grain and event tables.
 
 `--export-steps all` saves full persistent label maps for every analyzed
 frame, plus `volume_frames.csv` with the frame times and grid dimensions.
-Keep that manifest, the maps, and the two tracking CSVs together. Use
+Keep that manifest, the maps, the tracking CSVs, and the parameters file together. Use
 `tools/render_grain_tracking.py --from-tracking` with this directory and
 one or more `--slice` options to render new cross-sections later. The
 renderer uses only saved labels and orientation values in this mode.

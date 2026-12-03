@@ -86,7 +86,7 @@ across the saved frames with:
 ```
 
 The analyzer reads grid dimensions and frame times from the run and writes
-`grains.csv` and `events.csv` to the new output directory. Add
+`grains.csv`, `events.csv`, and `tracking_parameters.txt` to the new output directory. Add
 `--export-steps 100,200` to save three-dimensional persistent ID maps for
 selected saved steps.
 
@@ -157,3 +157,14 @@ The Python reference reads full `.f32` snapshots and writes to
 Copy `test_case/phasefield.in` to the repository root and run any solver executable. Reference output is stored in `test_case/expected/`.
 
 `final_eta.f32` and `phi_midplane.pgm` are deterministic for the supplied input. Timing values in `run_summary.txt` depend on the hardware and are not expected to match, and the reference summary predates the per-stage timing keys.
+
+Run the integration regression with the CUDA, serial, and OpenMP targets
+built. NumPy, SciPy, and Pillow are required.
+
+```bash
+python tools/verify_pipeline.py build
+python tools/benchmark_phasefield.py build timings.csv --repeats 3 --steps 20 --threads 4
+```
+
+The performance command records the raw per-stage timings for five
+grid/ordering-channel combinations with matching inputs for all backends.

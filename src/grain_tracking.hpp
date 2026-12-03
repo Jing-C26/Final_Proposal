@@ -35,6 +35,8 @@ struct Run {
 };
 
 Run read_run(const std::filesystem::path &directory, std::optional<float> requested_min_eta);
+void write_parameters(const std::filesystem::path &directory, const Run &run,
+                      int min_voxels, int min_overlap);
 
 // Input order is deterministic: orientation, then the smallest voxel index.
 class Lineage {
