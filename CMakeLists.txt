@@ -50,6 +50,7 @@ if(CMAKE_CUDA_COMPILER)
     add_executable(phasefield_cuda
         src/main_cuda.cpp
         src/cuda_solver.cu
+        src/cuda_snapshots.cu
     )
     target_include_directories(phasefield_cuda PRIVATE include src)
     target_link_libraries(phasefield_cuda PRIVATE phasefield_common CUDA::cudart)

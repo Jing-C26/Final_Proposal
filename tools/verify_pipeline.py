@@ -77,6 +77,24 @@ class GrainPipeline(unittest.TestCase):
         run([executable(self.build, "phasefield_compare"),
              ROOT / "test_case/expected/final_eta.f32", cpu, "--q", "20", "--tol", "1e-5"])
 
+    def test_runtime_orientation_counts(self):
+        template = (ROOT / "test_case" / "phasefield.in").read_text()
+        for axis, size in (("nx", 9), ("ny", 7), ("nz", 5)):
+            template = template.replace(f"{axis} = 16", f"{axis} = {size}")
+        template = template.replace("steps = 160", "steps = 37")
+        for q in (1, 7, 24, 127, 256, 257):
+            with self.subTest(q=q):
+                outputs = []
+                for solver in ("cpu", "cuda"):
+                    directory = self.work / f"q{q}_{solver}"
+                    directory.mkdir()
+                    (directory / "phasefield.in").write_text(template.replace("q = 20", f"q = {q}"))
+                    run([executable(self.build, f"phasefield_{solver}")], directory)
+                    outputs.append(directory / "output" / "final_eta.f32")
+                self.assertEqual(outputs[1].stat().st_size, 9 * 7 * 5 * q * 4)
+                run([executable(self.build, "phasefield_compare"), *outputs,
+                     "--q", str(q), "--tol", "1e-5"])
+
     def test_cuda_tracking_matches_cpu(self):
         self.assertEqual([int(r["step"]) for r in csv_rows(self.archive / "volume_frames.csv")], STEPS)
         settings = dict(line.split("=", 1) for line in
@@ -119,6 +137,27 @@ class GrainPipeline(unittest.TestCase):
                              [f"step_{step:08d}.png" for step in STEPS])
             with Image.open(section / "grain_tracking.gif") as animation:
                 self.assertEqual(animation.n_frames, len(STEPS))
+
+    def test_periodic_run_connections(self):
+        shape = (3, 4, 7)
+        tags = np.full(shape, -1, dtype=np.int8)
+        expected = np.zeros(shape, dtype=np.int32)
+        groups = [
+            (0, [(0, 0, x) for x in range(1, 5)] + [(0, 1, x) for x in range(1, 5)]
+             + [(2, 0, x) for x in range(2, 6)] + [(0, 3, x) for x in range(3, 6)]),
+            (0, [(1, 2, 6)]),
+            (1, [(0, 2, 0), (0, 2, 6)]),
+        ]
+        for orientation, group in groups:
+            label = min(np.ravel_multi_index(coordinate, shape) for coordinate in group) + 1
+            for coordinate in group:
+                tags[coordinate] = orientation
+                expected[coordinate] = label
+        source, prefix = self.work / "periodic.i8", self.work / "periodic"
+        tags.tofile(source)
+        run([self.analyzer, source, "7", "4", "3", "2", prefix, "0.5", "1"])
+        labels = np.fromfile(self.work / "periodic_labels.i32", dtype="<i4").reshape(shape)
+        np.testing.assert_array_equal(labels, expected)
 
     def test_invalid_slice_does_not_publish_report(self):
         output = self.work / "invalid"

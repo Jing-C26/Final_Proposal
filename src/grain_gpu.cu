@@ -9,8 +9,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <fstream>
-#include <limits>
 
 namespace phasefield::grain_gpu {
 using tracking::Component;
@@ -86,11 +84,26 @@ __device__ void join(int *parent, int a, int b) {
     }
 }
 
+__device__ void connect_matching_rows(const int *orientation, int *parent, int index,
+                                      int neighbor, int channel,
+                                      bool previous_in_same_run) {
+    if (neighbor == index || orientation[neighbor] != channel)
+        return;
+    // Where both rows continue the same x-run, the link farther left already
+    // connects them through x-edges. Always keep the first link in each run,
+    // including at x=0, so the argument also holds across periodic y/z seams.
+    if (!previous_in_same_run || orientation[neighbor - 1] != channel)
+        join(parent, index, neighbor);
+}
+
 __global__ void connect_faces(const int *orientation, int *parent, Grid grid) {
     const unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= static_cast<unsigned int>(grid.cells) || orientation[i] < 0)
+    if (i >= static_cast<unsigned int>(grid.cells))
         return;
     const int index = static_cast<int>(i);
+    const int channel = orientation[index];
+    if (channel < 0)
+        return;
     const int plane = grid.nx * grid.ny;
     const int x = index % grid.nx;
     const int y = (index / grid.nx) % grid.ny;
@@ -99,12 +112,11 @@ __global__ void connect_faces(const int *orientation, int *parent, Grid grid) {
     const int neighbor_x = x + 1 == grid.nx ? index - x : index + 1;
     const int neighbor_y = y + 1 == grid.ny ? index - y * grid.nx : index + grid.nx;
     const int neighbor_z = z + 1 == grid.nz ? index - z * plane : index + plane;
-    if (neighbor_x != index && orientation[neighbor_x] == orientation[index])
+    if (neighbor_x != index && orientation[neighbor_x] == channel)
         join(parent, index, neighbor_x);
-    if (neighbor_y != index && orientation[neighbor_y] == orientation[index])
-        join(parent, index, neighbor_y);
-    if (neighbor_z != index && orientation[neighbor_z] == orientation[index])
-        join(parent, index, neighbor_z);
+    const bool previous_in_same_run = x > 0 && orientation[index - 1] == channel;
+    connect_matching_rows(orientation, parent, index, neighbor_y, channel, previous_in_same_run);
+    connect_matching_rows(orientation, parent, index, neighbor_z, channel, previous_in_same_run);
 }
 
 __global__ void label_and_count(const int *parent, int *labels, int *sizes, int cells) {
@@ -168,22 +180,6 @@ __global__ void extract_slice(const int *labels, Slice slice, int *section) {
 }
 
 template <typename T>
-std::vector<T> read_binary(const std::filesystem::path &path, std::size_t elements) {
-    if (elements > static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max()) /
-                       sizeof(T))
-        throw std::runtime_error("input is too large");
-    const auto bytes = static_cast<std::streamsize>(elements * sizeof(T));
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (!file || file.tellg() != bytes)
-        throw std::runtime_error("cannot read grid from " + path.string() + " (wrong file size or missing)");
-    std::vector<T> data(elements);
-    file.seekg(0);
-    if (!file.read(reinterpret_cast<char *>(data.data()), bytes))
-        throw std::runtime_error("failed reading " + path.string());
-    return data;
-}
-
-template <typename T>
 void upload(DeviceBuffer<T> &device, const std::vector<T> &host) {
     check(cudaMemcpy(device.get(), host.data(), device.bytes(), cudaMemcpyHostToDevice),
           "copy snapshot to GPU");
@@ -202,32 +198,24 @@ unsigned int blocks_for(Grid grid) {
 
 } // namespace
 
-float classify_frame(const std::filesystem::path &path, Grid grid, float min_eta,
+float classify_frame(const tracking::SnapshotPayload &payload, Grid grid, float min_eta,
                      DeviceBuffer<int> &orientation) {
-    const auto cells = static_cast<std::size_t>(grid.cells);
     const auto blocks = blocks_for(grid);
     DeviceBuffer<int> invalid(1);
     check(cudaMemset(invalid.get(), 0, invalid.bytes()), "clear invalid-input flag");
     Event start, stop;
-    const bool preclassified = path.extension() == ".i8";
     float classify_ms;
-    if (preclassified) {
-        if (grid.q > 128)
-            throw std::invalid_argument("signed-byte input supports at most 128 channels");
-        const auto host = read_binary<std::int8_t>(path, cells);
-        DeviceBuffer<std::int8_t> device(cells);
-        upload(device, host);
+    if (const auto *tags = std::get_if<std::vector<std::int8_t>>(&payload)) {
+        DeviceBuffer<std::int8_t> device(tags->size());
+        upload(device, *tags);
         check(cudaEventRecord(start.get()), "start orientation decode");
         decode_orientations<<<blocks, threads>>>(device.get(), orientation.get(), invalid.get(), grid);
         check(cudaGetLastError(), "decode orientations");
         check(cudaEventRecord(stop.get()), "finish orientation decode");
         classify_ms = elapsed(start, stop);
     } else {
-        if (cells > std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(grid.q))
-            throw std::invalid_argument("phase field size overflows");
-        const auto values = cells * grid.q;
-        const auto host = read_binary<float>(path, values);
-        DeviceBuffer<float> field(values);
+        const auto &host = std::get<std::vector<float>>(payload);
+        DeviceBuffer<float> field(host.size());
         upload(field, host);
         check(cudaEventRecord(start.get()), "start phase field classification");
         classify<<<blocks, threads>>>(field.get(), orientation.get(), invalid.get(), grid, min_eta);
@@ -285,15 +273,13 @@ std::vector<Component> components_for(Grid grid, int min_voxels,
 OverlapCounter::OverlapCounter(Grid grid)
     : grid_(grid), keys_(grid.cells), distinct_(grid.cells), totals_(grid.cells) {}
 
-std::vector<Overlap> OverlapCounter::between(const DeviceBuffer<int> &old_labels,
-                             const DeviceBuffer<int> &new_labels,
-                             const DeviceBuffer<int> &old_orientation,
-                             const DeviceBuffer<int> &new_orientation,
-                             std::size_t max_overlap_voxels) {
+std::vector<Overlap> OverlapCounter::between(const LabeledFrame &previous,
+                                           const LabeledFrame &current) {
+    const auto max_overlap_voxels = std::min(previous.voxel_count, current.voxel_count);
     if (max_overlap_voxels == 0)
         return {};
-    overlap_keys<<<blocks_for(grid_), threads>>>(old_labels.get(), new_labels.get(),
-        old_orientation.get(), new_orientation.get(), keys_.get(), grid_.cells);
+    overlap_keys<<<blocks_for(grid_), threads>>>(previous.labels.get(), current.labels.get(),
+        previous.orientations.get(), current.orientations.get(), keys_.get(), grid_.cells);
     check(cudaGetLastError(), "form overlap pairs");
     auto first = thrust::device_pointer_cast(keys_.get());
     auto distinct = thrust::device_pointer_cast(distinct_.get());

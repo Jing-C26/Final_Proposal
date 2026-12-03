@@ -17,6 +17,12 @@ orientation in both snapshots, the analyzer forms a pair of component
 labels and counts identical pairs on the GPU. C++ uses the resulting
 overlap counts and grain sizes to match IDs and write the lineage.
 
+`grains_main.cu` handles the command line and coordinates the run.
+`grain_tracking.cpp` reads the input manifest and snapshot files and matches
+persistent IDs. `grain_gpu.cu` takes the loaded snapshot data and handles
+classification, connectivity, and overlap counts.
+The Python renderer reads the resulting slices or saved volumes to make images.
+
 By default, the new output directory contains `grains.csv`, `events.csv`,
 and `tracking_parameters.txt`. The CSVs contain persistent IDs, orientation, voxel count,
 volume, equivalent radius, change in size and the lineage events.

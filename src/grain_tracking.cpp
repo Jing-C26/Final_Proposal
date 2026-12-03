@@ -14,6 +14,22 @@
 namespace phasefield::tracking {
 namespace {
 
+template <typename T>
+std::vector<T> read_binary(const std::filesystem::path &path, std::size_t elements) {
+    if (elements > static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max()) /
+                       sizeof(T))
+        throw std::runtime_error("input is too large");
+    const auto bytes = static_cast<std::streamsize>(elements * sizeof(T));
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file || file.tellg() != bytes)
+        throw std::runtime_error("cannot read grid from " + path.string() + " (wrong file size or missing)");
+    std::vector<T> data(elements);
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char *>(data.data()), bytes))
+        throw std::runtime_error("failed reading " + path.string());
+    return data;
+}
+
 int integer(std::string_view text) {
     int value = 0;
     const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
@@ -65,6 +81,17 @@ void write_ids(std::ostream &out, const Matches &matches, Lookup lookup) {
 }
 
 } // namespace
+
+SnapshotPayload load_snapshot(const std::filesystem::path &path, std::size_t cells, int q) {
+    if (path.extension() == ".i8") {
+        if (q > 128)
+            throw std::invalid_argument("signed-byte input supports at most 128 channels");
+        return read_binary<std::int8_t>(path, cells);
+    }
+    if (cells > std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(q))
+        throw std::invalid_argument("phase field size overflows");
+    return read_binary<float>(path, cells * q);
+}
 
 Run read_run(const std::filesystem::path &directory, std::optional<float> requested_min_eta) {
     std::ifstream summary(directory / "run_summary.txt");

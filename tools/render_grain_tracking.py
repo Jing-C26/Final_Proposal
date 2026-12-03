@@ -218,7 +218,7 @@ def slice_arg(value):
     return plane, int(layer)
 
 
-def main():
+def parse_options():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path, help="solver output or saved 3D tracking directory")
     parser.add_argument("output_dir", type=Path, help="new directory for images and CSVs")
@@ -250,6 +250,7 @@ def main():
     if not args.output_dir.parent.is_dir():
         parser.error(f"output parent does not exist: {args.output_dir.parent}")
 
+    executable = None
     if args.from_tracking:
         if any(x is not None for x in (args.analyzer, args.min_eta, args.min_voxels, args.min_overlap)):
             parser.error("analyzer and threshold options apply only when starting new tracking")
@@ -259,33 +260,50 @@ def main():
         executable = shutil.which(args.analyzer or "phasefield_grains")
         if not executable:
             parser.error(f"cannot find CUDA analyzer: {args.analyzer or 'phasefield_grains'}")
+    return args, slices, executable
+
+
+def run_tracking(executable, args, slices, directory):
+    command = [executable, "track", str(args.run_dir), str(directory)]
+    for plane, index in slices:
+        command.extend(["--export-slice", f"{plane}:{index}"])
+    for option, value in (("--min-eta", args.min_eta), ("--min-voxels", args.min_voxels),
+                          ("--min-overlap", args.min_overlap)):
+        if value is not None:
+            command.extend([option, str(value)])
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+
+
+def render_selected_slices(tracking, report, args, slices):
+    report.mkdir()
+    grains_by_step, colors = read_grain_orientations(tracking)
+    for plane, index in slices:
+        section = f"{plane}_{index}"
+        source = tracking if len(slices) == 1 else tracking / section
+        dest = report if len(slices) == 1 else report / section
+        dest.mkdir(exist_ok=True)
+        if args.from_tracking:
+            frames = volume_slices(tracking, (plane, index))
+        else:
+            frames = slice_frames(source)
+        frame_count = render_report(frames, dest, args, (plane, index), grains_by_step, colors)
+    for name in ("grains.csv", "events.csv"):
+        shutil.copyfile(tracking / name, report / name)
+    parameters = tracking / "tracking_parameters.txt"
+    if parameters.is_file():
+        shutil.copyfile(parameters, report / parameters.name)
+    return frame_count
+
+
+def main():
+    args, slices, executable = parse_options()
     try:
         with tempfile.TemporaryDirectory(prefix=".grain-tracking-", dir=args.output_dir.parent) as work:
             report = Path(work) / "report"
             tracking = args.run_dir if args.from_tracking else Path(work) / "tracking"
             if not args.from_tracking:
-                command = [executable, "track", str(args.run_dir), str(tracking)]
-                for plane, index in slices:
-                    command.extend(["--export-slice", f"{plane}:{index}"])
-                for option, value in (("--min-eta", args.min_eta), ("--min-voxels", args.min_voxels),
-                                      ("--min-overlap", args.min_overlap)):
-                    if value is not None:
-                        command.extend([option, str(value)])
-                subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
-            report.mkdir()
-            grains_by_step, colors = read_grain_orientations(tracking)
-            for plane, index in slices:
-                section = f"{plane}_{index}"
-                source = tracking if len(slices) == 1 else tracking / section
-                dest = report if len(slices) == 1 else report / section
-                dest.mkdir(exist_ok=True)
-                sections = volume_slices(tracking, (plane, index)) if args.from_tracking else slice_frames(source)
-                frame_count = render_report(sections, dest, args, (plane, index), grains_by_step, colors)
-            for name in ("grains.csv", "events.csv"):
-                shutil.copyfile(tracking / name, report / name)
-            parameters = tracking / "tracking_parameters.txt"
-            if parameters.is_file():
-                shutil.copyfile(parameters, report / parameters.name)
+                run_tracking(executable, args, slices, tracking)
+            frame_count = render_selected_slices(tracking, report, args, slices)
             report.rename(args.output_dir)
         print(f"Wrote {frame_count} saved frames for each of {len(slices)} slice(s) to {args.output_dir}")
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:

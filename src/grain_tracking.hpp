@@ -5,6 +5,7 @@
 #include <fstream>
 #include <optional>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 namespace phasefield::tracking {
@@ -26,6 +27,10 @@ struct Snapshot {
     double time;
     std::filesystem::path path;
 };
+
+using SnapshotPayload = std::variant<std::vector<float>, std::vector<std::int8_t>>;
+
+SnapshotPayload load_snapshot(const std::filesystem::path &path, std::size_t cells, int q);
 
 struct Run {
     int nx, ny, nz, q;

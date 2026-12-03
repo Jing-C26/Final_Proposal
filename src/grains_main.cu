@@ -81,7 +81,8 @@ void analyze(const std::filesystem::path &path, Grid grid, const std::string &pr
     static_assert(sizeof(int) == 4, "raw labels require 32-bit int");
     const auto cells = static_cast<std::size_t>(grid.cells);
     DeviceBuffer<int> orientation(cells), parent(cells), labels(cells), sizes(cells);
-    const float classify_ms = classify_frame(path, grid, min_eta, orientation);
+    const float classify_ms = classify_frame(phasefield::tracking::load_snapshot(path, cells, grid.q),
+                                             grid, min_eta, orientation);
     const float components_ms = segment_frame(grid, min_voxels, orientation, parent, sizes, labels);
     auto components = components_for(grid, min_voxels, orientation, sizes);
     std::sort(components.begin(), components.end(), [](const Component &a, const Component &b) {
@@ -160,117 +161,151 @@ class SliceWriter {
     std::ofstream frames_;
 };
 
-void track_run(int argc, char **argv) {
+struct TrackOptions {
+    std::filesystem::path input, output;
+    std::optional<float> min_eta;
+    int min_voxels = 8;
+    int min_overlap = 1;
+    std::set<int> export_steps;
+    bool export_all = false;
+    std::vector<std::string> slice_specs;
+};
+
+TrackOptions parse_track_options(int argc, char **argv) {
     if (argc < 4)
         throw std::invalid_argument("Usage: phasefield_grains track run_dir output_dir [options]");
-    const std::filesystem::path directory(argv[2]), output(argv[3]);
-    std::optional<float> min_eta;
-    int min_voxels = 8, min_overlap = 1;
-    std::set<int> exports;
-    bool export_all = false;
-    std::vector<std::string_view> slice_specs;
+    TrackOptions options;
+    options.input = argv[2];
+    options.output = argv[3];
     for (int i = 4; i < argc; i += 2) {
         if (i + 1 >= argc)
             throw std::invalid_argument("missing value for " + std::string(argv[i]));
         const std::string_view option(argv[i]);
         if (option == "--min-eta")
-            min_eta = eta_threshold(argv[i + 1]);
+            options.min_eta = eta_threshold(argv[i + 1]);
         else if (option == "--min-voxels")
-            min_voxels = positive_int(argv[i + 1]);
+            options.min_voxels = positive_int(argv[i + 1]);
         else if (option == "--min-overlap")
-            min_overlap = positive_int(argv[i + 1]);
+            options.min_overlap = positive_int(argv[i + 1]);
         else if (option == "--export-steps") {
             const std::string_view selection(argv[i + 1]);
-            export_all = selection == "all";
-            exports = export_all ? std::set<int>{} : selected_steps(selection);
-        }
-        else if (option == "--export-slice")
-            slice_specs.emplace_back(argv[i + 1]);
+            options.export_all = selection == "all";
+            options.export_steps = options.export_all ? std::set<int>{} : selected_steps(selection);
+        } else if (option == "--export-slice")
+            options.slice_specs.emplace_back(argv[i + 1]);
         else
             throw std::invalid_argument("unknown option " + std::string(option));
     }
-    const auto run = phasefield::tracking::read_run(directory, min_eta);
-    for (int step : exports)
-        if (std::none_of(run.frames.begin(), run.frames.end(),
-                         [step](const auto &frame) { return frame.step == step; }))
-            throw std::invalid_argument("requested export is not a saved step: " + std::to_string(step));
-    const Grid grid = make_grid(run.nx, run.ny, run.nz, run.q);
-    const auto cells = static_cast<std::size_t>(grid.cells);
+    return options;
+}
+
+std::vector<SliceRequest> parse_slices(const std::vector<std::string> &specs, Grid grid) {
     std::vector<SliceRequest> slices;
     std::set<std::string> slice_names;
-    for (const auto spec : slice_specs) {
+    for (const auto &spec : specs) {
         auto request = parse_slice(spec, grid);
         if (!slice_names.insert(request.name).second)
             throw std::invalid_argument("duplicate slice " + request.name);
         slices.push_back(std::move(request));
     }
-    if (std::filesystem::exists(output))
+    return slices;
+}
+
+class TrackingExports {
+  public:
+    TrackingExports(const std::filesystem::path &directory, Grid grid, const TrackOptions &options,
+                    const std::vector<SliceRequest> &slices)
+        : directory_(directory), grid_(grid), options_(options) {
+        if (options_.export_all || !options_.export_steps.empty())
+            host_volume_.resize(grid_.cells);
+        if (options_.export_all) {
+            volume_frames_.exceptions(std::ios::badbit | std::ios::failbit);
+            volume_frames_.open(directory_ / "volume_frames.csv");
+            volume_frames_ << "step,time,nx,ny,nz\n" << std::setprecision(10);
+        }
+        std::size_t max_slice_size = 0;
+        slice_writers_.reserve(slices.size());
+        for (const auto &slice : slices) {
+            const auto target = slices.size() == 1 ? directory_ : directory_ / slice.name;
+            slice_writers_.emplace_back(target, slice.geometry);
+            const auto size = static_cast<std::size_t>(slice.geometry.width) * slice.geometry.height;
+            max_slice_size = std::max(max_slice_size, size);
+        }
+        if (max_slice_size > 0) {
+            device_slice_.emplace(max_slice_size);
+            host_slice_.reserve(max_slice_size);
+        }
+    }
+
+    void write(const phasefield::tracking::Snapshot &frame, const DeviceBuffer<int> &labels,
+               const phasefield::tracking::Lineage &tracker) {
+        if (options_.export_all || options_.export_steps.count(frame.step)) {
+            download(host_volume_, labels);
+            write_persistent_ids(directory_, "grain_ids_", frame.step, host_volume_, tracker);
+        }
+        if (options_.export_all)
+            volume_frames_ << frame.step << ',' << frame.time << ',' << grid_.nx << ','
+                           << grid_.ny << ',' << grid_.nz << '\n';
+        for (auto &writer : slice_writers_)
+            writer.write(frame, labels, tracker, *device_slice_, host_slice_);
+    }
+
+    void finish() {
+        if (options_.export_all)
+            volume_frames_.close();
+        for (auto &writer : slice_writers_)
+            writer.finish();
+    }
+
+  private:
+    std::filesystem::path directory_;
+    Grid grid_;
+    const TrackOptions &options_;
+    std::ofstream volume_frames_;
+    std::vector<int> host_volume_, host_slice_;
+    std::optional<DeviceBuffer<int>> device_slice_;
+    std::vector<SliceWriter> slice_writers_;
+};
+
+void track_run(const TrackOptions &options) {
+    const auto run = phasefield::tracking::read_run(options.input, options.min_eta);
+    for (int step : options.export_steps)
+        if (std::none_of(run.frames.begin(), run.frames.end(),
+                         [step](const auto &frame) { return frame.step == step; }))
+            throw std::invalid_argument("requested export is not a saved step: " + std::to_string(step));
+    const Grid grid = make_grid(run.nx, run.ny, run.nz, run.q);
+    const auto slices = parse_slices(options.slice_specs, grid);
+    if (std::filesystem::exists(options.output))
         throw std::runtime_error("tracking output directory already exists");
-    auto staging = output;
+    auto staging = options.output;
     staging += ".partial";
     if (!std::filesystem::create_directory(staging))
         throw std::runtime_error("tracking staging directory already exists");
     phasefield::tracking::Lineage tracker(staging, run.dx);
-    phasefield::tracking::write_parameters(staging, run, min_voxels, min_overlap);
-    DeviceBuffer<int> old_labels(cells), new_labels(cells), old_orientation(cells),
-                      new_orientation(cells), parent(cells), sizes(cells);
+    phasefield::tracking::write_parameters(staging, run, options.min_voxels, options.min_overlap);
+    TrackingExports exports(staging, grid, options, slices);
+
+    const auto cells = static_cast<std::size_t>(grid.cells);
+    LabeledFrame previous(cells), current(cells);
+    DeviceBuffer<int> parent(cells), sizes(cells);
     OverlapCounter overlaps(grid);
-    std::vector<int> host_volume;
-    if (export_all || !exports.empty())
-        host_volume.resize(cells);
-    std::ofstream volume_frames;
-    if (export_all) {
-        volume_frames.exceptions(std::ios::badbit | std::ios::failbit);
-        volume_frames.open(staging / "volume_frames.csv");
-        volume_frames << "step,time,nx,ny,nz\n" << std::setprecision(10);
-    }
-    std::optional<DeviceBuffer<int>> device_slice;
-    std::vector<int> host_slice;
-    std::vector<SliceWriter> slice_writers;
-    slice_writers.reserve(slices.size());
-    std::size_t max_slice_size = 0;
-    for (const auto &slice : slices) {
-        slice_writers.emplace_back(slices.size() == 1 ? staging : staging / slice.name,
-                                   slice.geometry);
-        const auto size = static_cast<std::size_t>(slice.geometry.width) * slice.geometry.height;
-        max_slice_size = std::max(max_slice_size, size);
-    }
-    if (max_slice_size) {
-        device_slice.emplace(max_slice_size);
-        host_slice.reserve(max_slice_size);
-    }
-    std::size_t previous_voxels = 0;
     for (const auto &frame : run.frames) {
-        classify_frame(frame.path, grid, run.min_eta, new_orientation);
-        segment_frame(grid, min_voxels, new_orientation, parent, sizes, new_labels);
-        const auto components = components_for(grid, min_voxels, new_orientation, sizes);
-        const auto current_voxels = std::accumulate(components.begin(), components.end(),
+        classify_frame(phasefield::tracking::load_snapshot(frame.path, cells, grid.q),
+                       grid, run.min_eta, current.orientations);
+        segment_frame(grid, options.min_voxels, current.orientations, parent, sizes, current.labels);
+        const auto components = components_for(grid, options.min_voxels, current.orientations, sizes);
+        current.voxel_count = std::accumulate(components.begin(), components.end(),
             std::size_t{0}, [](std::size_t total, const Component &component) {
                 return total + component.voxels;
             });
-        tracker.advance(frame, components,
-            overlaps.between(old_labels, new_labels, old_orientation, new_orientation,
-                             std::min(previous_voxels, current_voxels)), min_overlap);
-        if (export_all || exports.count(frame.step)) {
-            download(host_volume, new_labels);
-            write_persistent_ids(staging, "grain_ids_", frame.step, host_volume, tracker);
-        }
-        if (export_all)
-            volume_frames << frame.step << ',' << frame.time << ',' << grid.nx << ','
-                          << grid.ny << ',' << grid.nz << '\n';
-        for (auto &writer : slice_writers)
-            writer.write(frame, new_labels, tracker, *device_slice, host_slice);
-        old_labels.swap(new_labels);
-        old_orientation.swap(new_orientation);
-        previous_voxels = current_voxels;
+        tracker.advance(frame, components, overlaps.between(previous, current), options.min_overlap);
+        exports.write(frame, current.labels, tracker);
+        previous.swap(current);
     }
     tracker.finish();
-    if (export_all)
-        volume_frames.close();
-    for (auto &writer : slice_writers)
-        writer.finish();
-    std::filesystem::rename(staging, output);
-    std::cout << "Tracked " << run.frames.size() << " saved frames in " << output.string() << '\n';
+    exports.finish();
+    std::filesystem::rename(staging, options.output);
+    std::cout << "Tracked " << run.frames.size() << " saved frames in " << options.output.string() << '\n';
 }
 
 } // namespace
@@ -278,7 +313,7 @@ void track_run(int argc, char **argv) {
 int main(int argc, char **argv) {
     try {
         if (argc > 1 && std::string_view(argv[1]) == "track") {
-            track_run(argc, argv);
+            track_run(parse_track_options(argc, argv));
             return 0;
         }
         if (argc < 7 || argc > 9)
