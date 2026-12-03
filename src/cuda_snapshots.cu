@@ -6,20 +6,37 @@ namespace phasefield::cuda_detail {
 namespace {
 constexpr int threads = 256;
 using SnapshotReduction = cub::BlockReduce<double, threads>;
+constexpr unsigned int tile = 32, tile_rows = 8;
 
-template <bool WriteOrientations>
+__global__ void transpose(const float *input, float *output, std::size_t rows,
+                          std::size_t columns, std::size_t column_tiles, std::size_t tiles) {
+    __shared__ float values[tile][tile + 1];
+    for (std::size_t block = blockIdx.x; block < tiles; block += gridDim.x) {
+        const auto row = block / column_tiles * tile;
+        const auto column = block % column_tiles * tile;
+        for (unsigned int dy = threadIdx.y; dy < tile; dy += tile_rows)
+            if (row + dy < rows && column + threadIdx.x < columns)
+                values[dy][threadIdx.x] = input[(row + dy) * columns + column + threadIdx.x];
+        __syncthreads();
+        for (unsigned int dy = threadIdx.y; dy < tile; dy += tile_rows)
+            if (column + dy < columns && row + threadIdx.x < rows)
+                output[(column + dy) * rows + row + threadIdx.x] = values[threadIdx.x][dy];
+        __syncthreads();
+    }
+}
+
+template <bool WriteOrientations, bool SoA>
 __global__ void snapshot_partials(const float *eta, std::size_t cells, int q,
                                   float min_eta, std::int8_t *orientations,
                                   int *invalid, double *partials) {
     const std::size_t cell = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     double sum = 0.0;
     if (cell < cells) {
-        const float *values = eta + cell * q;
-        [[maybe_unused]] float largest = values[0];
+        [[maybe_unused]] float largest = eta[SoA ? cell : cell * q];
         [[maybe_unused]] int winner = 0;
         [[maybe_unused]] bool valid = true;
         for (int orientation = 0; orientation < q; ++orientation) {
-            const float value = values[orientation];
+            const float value = eta[SoA ? orientation * cells + cell : cell * q + orientation];
             const double amplitude = value;
             sum += amplitude * amplitude;
             if constexpr (WriteOrientations) {
@@ -54,6 +71,14 @@ __global__ void finish_snapshot_sum(const double *partials, int blocks, double *
 
 } // namespace
 
+void transpose_field(const float *input, float *output, std::size_t rows, std::size_t columns) {
+    const auto column_tiles = (columns + tile - 1) / tile;
+    const auto tiles = ((rows + tile - 1) / tile) * column_tiles;
+    const auto blocks = static_cast<unsigned int>(tiles < 65535 ? tiles : 65535);
+    transpose<<<blocks, dim3(tile, tile_rows)>>>(input, output, rows, columns, column_tiles, tiles);
+    check(cudaGetLastError(), "transpose phase field");
+}
+
 DeviceSnapshots::DeviceSnapshots(const Config &config)
     : config_(config), blocks_(static_cast<int>((config.cells() + threads - 1) / threads)),
       partials_(blocks_), sum_(1) {
@@ -64,14 +89,28 @@ DeviceSnapshots::DeviceSnapshots(const Config &config)
     }
 }
 
+std::size_t DeviceSnapshots::device_bytes() const {
+    return partials_.bytes() + sum_.bytes() +
+           (tags_ ? tags_->bytes() + invalid_->bytes() : 0);
+}
+
 void DeviceSnapshots::emit(int step, const DeviceBuffer<float> &field,
-                           std::vector<float> &host, const SnapshotCallback &callback) {
+                           std::vector<float> &host, DeviceBuffer<float> &scratch,
+                           const SnapshotCallback &callback) {
+    const bool soa = config_.cuda_layout == "soa";
     if (tags_) {
         check(cudaMemset(invalid_->get(), 0, sizeof(int)), "clear invalid snapshot flag");
-        snapshot_partials<true><<<blocks_, threads>>>(field.get(), config_.cells(),
-            config_.q, config_.orientation_min_eta, tags_->get(), invalid_->get(), partials_.get());
+        if (soa)
+            snapshot_partials<true, true><<<blocks_, threads>>>(field.get(), config_.cells(),
+                config_.q, config_.orientation_min_eta, tags_->get(), invalid_->get(), partials_.get());
+        else
+            snapshot_partials<true, false><<<blocks_, threads>>>(field.get(), config_.cells(),
+                config_.q, config_.orientation_min_eta, tags_->get(), invalid_->get(), partials_.get());
+    } else if (soa) {
+        snapshot_partials<false, true><<<blocks_, threads>>>(field.get(), config_.cells(),
+            config_.q, 0.0f, nullptr, nullptr, partials_.get());
     } else {
-        snapshot_partials<false><<<blocks_, threads>>>(field.get(), config_.cells(),
+        snapshot_partials<false, false><<<blocks_, threads>>>(field.get(), config_.cells(),
             config_.q, 0.0f, nullptr, nullptr, partials_.get());
     }
     check(cudaGetLastError(), "snapshot statistics kernel launch");
@@ -89,9 +128,12 @@ void DeviceSnapshots::emit(int step, const DeviceBuffer<float> &field,
         check(cudaMemcpy(host_tags_.data(), tags_->get(), tags_->bytes(), cudaMemcpyDeviceToHost),
               "copy snapshot orientations");
     }
-    if (config_.snapshot_fields && step != 0)
-        check(cudaMemcpy(host.data(), field.get(), field.bytes(), cudaMemcpyDeviceToHost),
+    if (config_.snapshot_fields && step != 0) {
+        if (soa)
+            transpose_field(field.get(), scratch.get(), config_.q, config_.cells());
+        check(cudaMemcpy(host.data(), soa ? scratch.get() : field.get(), field.bytes(), cudaMemcpyDeviceToHost),
               "copy full snapshot field");
+    }
     callback(step, {phi / static_cast<double>(config_.cells()),
                     config_.snapshot_fields ? &host : nullptr,
                     tags_ ? &host_tags_ : nullptr});

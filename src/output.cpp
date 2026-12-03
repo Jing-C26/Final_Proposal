@@ -52,8 +52,9 @@ void write_field_outputs(const Config &config, const RunResult &result,
     if (result.eta.size() != config.values())
         throw std::invalid_argument("field size does not match configuration");
     std::filesystem::create_directories(config.output_dir);
-    write_field((std::filesystem::path(config.output_dir) / "final_eta.f32").string(),
-                result.eta);
+    if (config.write_field)
+        write_field((std::filesystem::path(config.output_dir) / "final_eta.f32").string(),
+                    result.eta);
     write_midplane_phi(config, analysis);
 }
 
@@ -73,6 +74,7 @@ void write_run_summary(const Config &config, const char *backend,
          << "mobility=" << config.mobility << '\n'
          << "dx=" << config.dx << '\n'
          << "dt=" << config.dt << '\n'
+         << "write_field=" << (config.write_field ? "true" : "false") << '\n'
          << "snapshot_interval=" << config.snapshot_interval << '\n';
     if (config.snapshot_interval > 0) {
         text << "snapshot_fields=" << (config.snapshot_fields ? "true" : "false") << '\n';
@@ -81,6 +83,19 @@ void write_run_summary(const Config &config, const char *backend,
     }
     if (result.threads > 0)
         text << "threads=" << result.threads << '\n';
+    if (timing.has_device)
+        text << "cuda_layout=" << config.cuda_layout << '\n'
+             << "cuda_update=" << result.device.update << '\n'
+             << "cuda_kernel="
+             << (result.device.update == "cell_fused" ? "fused_" + config.cuda_layout :
+                 result.device.update == "two_pass" && config.cuda_layout == "aos" ? "naive" :
+                 result.device.update + "_" + config.cuda_layout) << '\n'
+             << "cuda_threads=" << config.cuda_threads << '\n'
+             << "device_name=" << result.device.name << '\n'
+             << "device_total_bytes=" << result.device.total_bytes << '\n'
+             << "device_allocated_bytes=" << result.device.allocated_bytes << '\n'
+             << "device_free_bytes=" << result.device.free_bytes << '\n'
+             << "device_peak_bandwidth_gbs=" << result.device.peak_bandwidth_gbs << '\n';
 
     // Stage timings in milliseconds. evolution_ms is the time-step loop only,
     // excluding snapshots and transfers, and is the number to use for speedups.

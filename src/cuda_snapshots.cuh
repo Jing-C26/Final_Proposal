@@ -7,12 +7,15 @@
 
 namespace phasefield::cuda_detail {
 
+void transpose_field(const float *input, float *output, std::size_t rows, std::size_t columns);
+
 class DeviceSnapshots {
   public:
     explicit DeviceSnapshots(const Config &config);
+    std::size_t device_bytes() const;
 
     void emit(int step, const DeviceBuffer<float> &field, std::vector<float> &host,
-              const SnapshotCallback &callback);
+              DeviceBuffer<float> &scratch, const SnapshotCallback &callback);
 
   private:
     const Config &config_;

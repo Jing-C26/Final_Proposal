@@ -95,6 +95,50 @@ class GrainPipeline(unittest.TestCase):
                 run([executable(self.build, "phasefield_compare"), *outputs,
                      "--q", str(q), "--tol", "1e-5"])
 
+    def test_cuda_strategy_combinations(self):
+        case_template = (ROOT / "test_case" / "phasefield.in").read_text()
+        for axis, n in (("nx", 35), ("ny", 9), ("nz", 3)):
+            case_template = case_template.replace(f"{axis} = 16", f"{axis} = {n}")
+        case_template = case_template.replace("q = 20", "q = 7").replace("steps = 160", "steps = 13")
+        case_template += ("\nsnapshot_interval = 4\nsnapshot_fields = true\n"
+                          "snapshot_orientations = true\norientation_min_eta = 0\n")
+        solver = executable(self.build, "phasefield_cuda")
+
+        def solve(name, options):
+            case = self.work / name
+            case.mkdir()
+            (case / "phasefield.in").write_text(case_template + options)
+            run([solver], case)
+            return case / "output"
+
+        expected = None
+        strategies = ("two_pass", "block_fused", "cell_fused", "tiled")
+        for layout in ("aos", "soa"):
+            for strategy in strategies:
+                with self.subTest(layout=layout, update=strategy):
+                    output = solve(f"{layout}_{strategy}",
+                                   f"cuda_layout = {layout}\ncuda_update = {strategy}\ncuda_threads = 64\n")
+                    summary = (output / "run_summary.txt").read_text()
+                    self.assertIn(f"cuda_layout={layout}\n", summary)
+                    self.assertIn(f"cuda_update={strategy}\n", summary)
+                    fields = {f.name: f.read_bytes() for f in output.iterdir()
+                              if f.suffix in (".f32", ".i8", ".pgm")}
+                    if expected is None:
+                        expected = fields
+                    self.assertEqual(expected, fields)
+        legacy = solve("legacy_fused_soa", "cuda_kernel = fused_soa\ncuda_threads = 64\n")
+        self.assertEqual((legacy / "final_eta.f32").read_bytes(), expected["final_eta.f32"])
+
+        final_snapshot = solve("final_snapshot", "write_field = false\ncuda_layout = soa\n"
+                               "cuda_update = cell_fused\n")
+        self.assertFalse((final_snapshot / "final_eta.f32").exists())
+        self.assertEqual((final_snapshot / "snapshot_00000013.f32").read_bytes(),
+                         expected["final_eta.f32"])
+        archive = self.work / "final_snapshot_archive"
+        run([self.analyzer, "track", final_snapshot, archive, "--export-steps", "all"])
+        self.assertEqual([int(r["step"]) for r in csv_rows(archive / "volume_frames.csv")],
+                         [0, 4, 8, 12, 13])
+
     def test_cuda_tracking_matches_cpu(self):
         self.assertEqual([int(r["step"]) for r in csv_rows(self.archive / "volume_frames.csv")], STEPS)
         settings = dict(line.split("=", 1) for line in

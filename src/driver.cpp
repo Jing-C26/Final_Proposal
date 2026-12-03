@@ -82,6 +82,12 @@ int run_program(int argc, const char *backend, Solver solver) {
             };
         }
         RunResult result = solver(config, std::move(initial), on_snapshot);
+        if (on_snapshot && !config.write_field && !config.snapshot_at(config.steps) &&
+            (config.snapshot_fields || config.snapshot_orientations)) {
+            stage_start = Clock::now();
+            emit_host_snapshot(config, config.steps, result.eta, on_snapshot);
+            result.timing.snapshot_ms += ms_since(stage_start);
+        }
         on_snapshot = nullptr; // closes snapshots.csv
         result.timing.init_ms = init_ms;
 

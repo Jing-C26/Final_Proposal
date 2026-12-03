@@ -25,6 +25,38 @@ The OpenMP thread count comes from `OMP_NUM_THREADS` and is recorded as `threads
 
 The output directory is set by `output_dir` in `phasefield.in`.
 
+### CUDA strategies
+
+Select layout, update, and block size independently in `phasefield.in`:
+
+```ini
+[CUDA]
+cuda_layout = soa
+cuda_update = cell_fused
+cuda_threads = 256
+```
+
+| Setting | Choices |
+|---|---|
+| `cuda_layout` | `aos` (cell-major, default) or `soa` (orientation-major) |
+| `cuda_update` | `two_pass` computes sums separately, `block_fused` shares sums within blocks, `cell_fused` updates all orientations per thread, and `tiled` stages x/y neighbors with a periodic halo |
+| `cuda_threads` | A multiple of 32 from 32 to 1024, default 256 |
+
+Both layouts work with every update. `block_fused` requires `Q <= cuda_threads`.
+The default `auto` chooses `block_fused` when it fits and `two_pass`
+otherwise. SoA is converted on the GPU when loading or writing a full field.
+Snapshot and final binary layouts use the same cell-major interface.
+
+The Euler scripts' existing `cuda_kernel` aliases still work when neither
+`cuda_layout` nor `cuda_update` is supplied. Set `write_field = false`
+to omit `final_eta.f32`. When snapshots contain field or orientation data,
+the solver then saves the final step as a snapshot even off interval.
+CUDA runs record the effective strategy, device, and memory in `run_summary.txt`.
+
+```bash
+python tools/benchmark_cuda_strategies.py build combinations.csv --n 64 128 --q 20 40 --threads 128 256
+```
+
 ## Outputs
 
 | File | Contents |
@@ -44,10 +76,10 @@ All times are wall-clock milliseconds.
 |---|---|
 | `init_ms` | Creating the random initial field on the host |
 | `device_setup_ms` | CUDA only: context creation and device allocation |
-| `h2d_ms` | CUDA only: copying the initial field to the GPU |
+| `h2d_ms` | CUDA only: initial upload and GPU layout conversion, if needed |
 | `evolution_ms` | The time-step loop only, excluding snapshots and transfers. Use this for solver speedups |
 | `snapshot_ms` | Snapshot copies (device-to-host for CUDA), mean-φ calculation, and file writes |
-| `d2h_ms` | CUDA only: copying the final field back to the host |
+| `d2h_ms` | CUDA only: final download and GPU layout conversion, if needed |
 | `analysis_ms` | Final mean-φ and mid-plane analysis |
 | `output_ms` | Writing `final_eta.f32` and `phi_midplane.pgm` |
 | `total_ms` | Whole program after reading `phasefield.in` |

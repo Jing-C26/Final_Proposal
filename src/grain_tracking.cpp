@@ -169,6 +169,9 @@ Run read_run(const std::filesystem::path &directory, std::optional<float> reques
     if (run.frames.empty())
         throw std::runtime_error("snapshots.csv has no saved frames");
     if (run.frames.back().step < steps) {
+        if (const auto final = settings.find("write_field");
+                final != settings.end() && final->second == "false")
+            throw std::runtime_error("the run did not save a final field or snapshot");
         const double time = steps * dt;
         if (!std::isfinite(time) || time <= run.frames.back().time)
             throw std::runtime_error("final time must be after the last snapshot");

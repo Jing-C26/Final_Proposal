@@ -58,6 +58,25 @@ Config read_config() {
                           config.snapshot_orientations, 2);
     input.getToIfRequired(config.orientation_min_eta, "orientation_min_eta",
                           config.orientation_min_eta, 2);
+    input.getToIfRequired(config.write_field, "write_field", config.write_field, 2);
+    input.getToIfRequired(config.cuda_threads, "cuda_threads", config.cuda_threads, 2);
+    if (input.contains("cuda_kernel")) {
+        std::string legacy;
+        input.getToIfRequired(legacy, "cuda_kernel", std::string{}, 2);
+        input.check(!input.contains("cuda_layout") && !input.contains("cuda_update"),
+                    "cuda_kernel", "use either cuda_kernel or the independent layout and update options");
+        if (legacy == "naive")
+            config.cuda_update = "two_pass";
+        else if (legacy == "fused_aos" || legacy == "fused_soa" || legacy == "tiled_soa") {
+            config.cuda_layout = legacy == "fused_aos" ? "aos" : "soa";
+            config.cuda_update = legacy == "tiled_soa" ? "tiled" : "cell_fused";
+        } else {
+            input.check(false, "cuda_kernel", "unknown CUDA kernel alias");
+        }
+    } else {
+        input.getToIfRequired(config.cuda_layout, "cuda_layout", config.cuda_layout, 2);
+        input.getToIfRequired(config.cuda_update, "cuda_update", config.cuda_update, 2);
+    }
 
     input.check(config.nx > 0, "nx", "must be positive");
     input.check(config.ny > 0, "ny", "must be positive");
@@ -98,6 +117,16 @@ void validate_config(const Config &config) {
         throw std::invalid_argument("orientation_min_eta must be finite and nonnegative");
     if (config.snapshot_interval > 0 && config.snapshot_orientations && config.q > 128)
         throw std::invalid_argument("orientation snapshots support at most 128 channels");
+    if (config.cuda_layout != "aos" && config.cuda_layout != "soa")
+        throw std::invalid_argument("cuda_layout must be aos or soa");
+    if (config.cuda_update != "auto" && config.cuda_update != "two_pass" &&
+        config.cuda_update != "block_fused" && config.cuda_update != "cell_fused" &&
+        config.cuda_update != "tiled")
+        throw std::invalid_argument("unknown cuda_update strategy");
+    if (config.cuda_threads < 32 || config.cuda_threads > 1024 || config.cuda_threads % 32 != 0)
+        throw std::invalid_argument("cuda_threads must be a multiple of 32 between 32 and 1024");
+    if (config.cuda_update == "block_fused" && config.q > config.cuda_threads)
+        throw std::invalid_argument("block_fused requires Q to fit in the configured thread block");
     if (config.alpha <= 0 || config.beta <= 0 || config.gamma <= 0 ||
         config.kappa <= 0 || config.mobility <= 0 || config.dx <= 0 || config.dt <= 0)
         throw std::invalid_argument(

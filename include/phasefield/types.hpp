@@ -33,6 +33,11 @@ struct Config {
     bool snapshot_fields = true;
     bool snapshot_orientations = false;
     float orientation_min_eta = 0.5f;
+    bool write_field = true;
+
+    std::string cuda_layout = "aos";
+    std::string cuda_update = "auto";
+    int cuda_threads = 256;
 
     std::size_t cells() const;
     std::size_t values() const;
@@ -60,6 +65,14 @@ struct RunResult {
     std::vector<float> eta;
     Timing timing;
     int threads = 0; // CPU threads used; 0 when not applicable
+    struct {
+        std::string name;
+        std::string update;
+        std::size_t total_bytes = 0;
+        std::size_t allocated_bytes = 0;
+        std::size_t free_bytes = 0;
+        double peak_bandwidth_gbs = 0.0;
+    } device;
 };
 
 struct FieldAnalysis {

@@ -9,7 +9,8 @@ reads the grid and saved steps from `run_summary.txt` and `snapshots.csv`.
 It uses the recorded orientation threshold for solver-generated `.i8`
 snapshots. A different `--min-eta` requires saved full fields. The analyzer
 also includes the full final field when the last step falls between saved
-snapshots.
+snapshots. With `write_field = false`, the solver saves a separate final
+snapshot when field or orientation snapshots are enabled.
 
 Segmentation and overlap counting run on CUDA. Two consecutive label
 maps stay on the device. For each voxel with the same assigned

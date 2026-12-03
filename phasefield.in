@@ -29,3 +29,11 @@ snapshot_fields = true
 # Enable signed-byte snapshots for phasefield_grains track.
 snapshot_orientations = false
 orientation_min_eta = 0.5
+write_field = true
+
+[CUDA]
+# aos: adjacent orientations per cell; soa: adjacent cells per orientation.
+cuda_layout = aos
+# auto, two_pass, block_fused, cell_fused, or tiled.
+cuda_update = auto
+cuda_threads = 256
