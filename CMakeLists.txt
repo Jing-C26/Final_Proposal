@@ -5,6 +5,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+add_library(phasefield_field_io src/field_io.cpp)
+target_include_directories(phasefield_field_io PUBLIC include)
+
 add_library(phasefield_common
     src/read.cpp
     src/initialization.cpp
@@ -14,6 +17,7 @@ add_library(phasefield_common
     src/driver.cpp
 )
 target_include_directories(phasefield_common PUBLIC include)
+target_link_libraries(phasefield_common PUBLIC phasefield_field_io)
 
 if(MSVC)
     target_compile_options(phasefield_common PRIVATE /W4 /O2)
@@ -23,8 +27,9 @@ endif()
 add_executable(phasefield_cpu src/main_cpu.cpp)
 target_link_libraries(phasefield_cpu PRIVATE phasefield_common)
 
-# Standalone tool: numerical difference between two raw float32 field files.
+# Standalone tool: numerical difference between two full-field files.
 add_executable(phasefield_compare src/compare_main.cpp)
+target_link_libraries(phasefield_compare PRIVATE phasefield_field_io)
 if(NOT MSVC)
     target_compile_options(phasefield_compare PRIVATE -O2 -Wall -Wextra -Wpedantic)
 endif()
@@ -62,7 +67,7 @@ if(CMAKE_CUDA_COMPILER)
         $<$<COMPILE_LANGUAGE:CUDA>:-O3>
     )
     add_executable(phasefield_grains src/grains_main.cu src/grain_gpu.cu src/grain_tracking.cpp)
-    target_link_libraries(phasefield_grains PRIVATE CUDA::cudart)
+    target_link_libraries(phasefield_grains PRIVATE phasefield_field_io CUDA::cudart)
     set_target_properties(phasefield_grains PROPERTIES
         CUDA_STANDARD 17
         CUDA_STANDARD_REQUIRED ON

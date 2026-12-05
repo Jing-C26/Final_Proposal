@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 import math
+import struct
 from collections import defaultdict
 from pathlib import Path
 
@@ -15,7 +16,7 @@ def load_run(run_dir):
     settings = dict(line.split("=", 1) for line in
                     (run_dir / "run_summary.txt").read_text().splitlines() if "=" in line)
     if settings.get("snapshot_interval") == "0" or settings.get("snapshot_fields") == "false":
-        raise ValueError("the CPU reference requires full .f32 snapshots; enable snapshot_fields")
+        raise ValueError("the CPU reference requires full field snapshots; enable snapshot_fields")
     shape = tuple(reversed(tuple(map(int, settings["grid"].split("x")))))
     q, steps = int(settings["q"]), int(settings["steps"])
     dx, dt = float(settings["dx"]), float(settings["dt"])
@@ -29,20 +30,46 @@ def load_run(run_dir):
             any(not math.isfinite(t) for _, t in frames) or
             any(a[0] >= b[0] or a[1] >= b[1] for a, b in zip(frames, frames[1:]))):
         raise ValueError("snapshots.csv must contain strictly ordered snapshots starting at step 0")
-    inputs = [(step, time, run_dir / f"snapshot_{step:08d}.f32") for step, time in frames]
+    suffix = ".f32" if settings.get("field_output", "fp32") == "fp32" else ".pf16"
+    inputs = [(step, time, run_dir / f"snapshot_{step:08d}{suffix}") for step, time in frames]
     if frames[-1][0] < steps:
-        inputs.append((steps, steps * dt, run_dir / "final_eta.f32"))
-    bytes_per_field = math.prod(shape) * q * 4
+        inputs.append((steps, steps * dt, run_dir / f"final_eta{suffix}"))
     for _, _, path in inputs:
-        if not path.is_file() or path.stat().st_size != bytes_per_field:
-            raise ValueError(f"missing or wrong-size field {path}; enable snapshot_fields")
+        field_layout(path, shape, q)
     return shape, q, dx, inputs
 
 
+_FIELD_HEADER = struct.Struct("<8s5I")
+
+
+def field_layout(path, shape, q):
+    with path.open("rb") as source:
+        header = source.read(_FIELD_HEADER.size)
+    dtype, offset = "<f4", 0
+    if header.startswith(b"PFIELD1\0"):
+        if len(header) != _FIELD_HEADER.size:
+            raise ValueError(f"truncated field header in {path}")
+        _, encoding, nx, ny, nz, channels = _FIELD_HEADER.unpack(header)
+        if (nz, ny, nx, channels) != (*shape, q) or encoding not in (1, 2):
+            raise ValueError(f"invalid field shape or encoding in {path}")
+        dtype = "<f2" if encoding == 1 else "<u2"
+        offset = _FIELD_HEADER.size
+    elif path.suffix == ".pf16":
+        raise ValueError(f"invalid field header in {path}")
+    if path.stat().st_size != offset + math.prod(shape) * q * np.dtype(dtype).itemsize:
+        raise ValueError(f"incorrect field size in {path}")
+    return dtype, offset
+
+
 def dominant_orientation(path, shape, q, min_eta):
-    field = np.memmap(path, dtype="<f4", mode="r", shape=(*shape, q))
+    dtype, offset = field_layout(path, shape, q)
+    field = np.memmap(path, dtype=dtype, mode="r", shape=(*shape, q), offset=offset)
     orientation = np.empty(shape, dtype=np.int32)
     for z, slab in enumerate(field):
+        if slab.dtype.kind == "u":
+            slab = slab.astype(np.float32) * (1.0 / 32768)
+        elif slab.dtype.itemsize == 2:
+            slab = slab.astype(np.float32)
         if not np.isfinite(slab).all():
             raise ValueError(f"non-finite phase field in {path}, z={z}")
         winner = slab.argmax(axis=-1)

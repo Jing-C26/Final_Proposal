@@ -34,6 +34,7 @@ struct Config {
     bool snapshot_orientations = false;
     float orientation_min_eta = 0.5f;
     bool write_field = true;
+    std::string field_output = "fp32";
 
     std::string cuda_layout = "aos";
     std::string cuda_update = "auto";

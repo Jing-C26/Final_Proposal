@@ -59,6 +59,7 @@ Config read_config() {
     input.getToIfRequired(config.orientation_min_eta, "orientation_min_eta",
                           config.orientation_min_eta, 2);
     input.getToIfRequired(config.write_field, "write_field", config.write_field, 2);
+    input.getToIfRequired(config.field_output, "field_output", config.field_output, 2);
     input.getToIfRequired(config.cuda_threads, "cuda_threads", config.cuda_threads, 2);
     input.getToIfRequired(config.cuda_storage, "cuda_storage", config.cuda_storage, 2);
     if (input.contains("cuda_kernel")) {
@@ -118,6 +119,9 @@ void validate_config(const Config &config) {
         throw std::invalid_argument("orientation_min_eta must be finite and nonnegative");
     if (config.snapshot_interval > 0 && config.snapshot_orientations && config.q > 128)
         throw std::invalid_argument("orientation snapshots support at most 128 channels");
+    if (config.field_output != "fp32" && config.field_output != "fp16" &&
+        config.field_output != "fixed16")
+        throw std::invalid_argument("field_output must be fp32, fp16, or fixed16");
     if (config.cuda_layout != "aos" && config.cuda_layout != "soa")
         throw std::invalid_argument("cuda_layout must be aos or soa");
     if (config.cuda_update != "auto" && config.cuda_update != "two_pass" &&

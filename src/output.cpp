@@ -1,4 +1,5 @@
 #include "phasefield/output.hpp"
+#include "phasefield/field_io.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -39,8 +40,12 @@ void write_binary(const std::string &path, const std::vector<T> &values) {
 
 } // namespace
 
-void write_field(const std::string &path, const std::vector<float> &eta) {
-    write_binary(path, eta);
+void write_field(const Config &config, const std::filesystem::path &stem,
+                 const std::vector<float> &eta) {
+    write_phase_field(stem, eta, {static_cast<std::uint32_t>(config.nx),
+                                static_cast<std::uint32_t>(config.ny),
+                                static_cast<std::uint32_t>(config.nz),
+                                static_cast<std::uint32_t>(config.q)}, config.field_output);
 }
 
 void write_orientations(const std::string &path, const std::vector<std::int8_t> &orientations) {
@@ -53,7 +58,7 @@ void write_field_outputs(const Config &config, const RunResult &result,
         throw std::invalid_argument("field size does not match configuration");
     std::filesystem::create_directories(config.output_dir);
     if (config.write_field)
-        write_field((std::filesystem::path(config.output_dir) / "final_eta.f32").string(),
+        write_field(config, std::filesystem::path(config.output_dir) / "final_eta",
                     result.eta);
     write_midplane_phi(config, analysis);
 }
@@ -75,6 +80,7 @@ void write_run_summary(const Config &config, const char *backend,
          << "dx=" << config.dx << '\n'
          << "dt=" << config.dt << '\n'
          << "write_field=" << (config.write_field ? "true" : "false") << '\n'
+         << "field_output=" << config.field_output << '\n'
          << "snapshot_interval=" << config.snapshot_interval << '\n';
     if (config.snapshot_interval > 0) {
         text << "snapshot_fields=" << (config.snapshot_fields ? "true" : "false") << '\n';

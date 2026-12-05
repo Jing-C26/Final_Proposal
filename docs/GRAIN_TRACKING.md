@@ -149,4 +149,4 @@ The tracker leaves the simulated fields and orientation labels unchanged.
 
 The tracker uses the run's `snapshots.csv` to select saved fields. If the
 final step falls between snapshot intervals, it also analyzes
-`final_eta.f32`. It processes the frames sequentially on the CPU.
+`final_eta.f32` or `final_eta.pf16`. It processes the frames sequentially on the CPU.

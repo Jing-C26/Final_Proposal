@@ -49,8 +49,8 @@ Both layouts work with every update. `block_fused` requires `Q <= cuda_threads`.
 The `fp16` and `fixed16` modes halve the two device field buffers. Other
 workspaces and the temporary FP32 transfer buffer still use additional memory.
 The evolution kernels convert each loaded value to FP32 for the arithmetic
-and round the result on writeback. Full-field output remains `.f32` and
-contains the decoded stored values, including for the step-zero snapshot.
+and round the result on writeback. Full-field output uses the device field
+values, including for the step-zero snapshot.
 
 | Storage | Encoding | Spacing | Weak spot |
 |---|---|---|---|
@@ -65,7 +65,7 @@ Snapshot and final binary layouts use the same cell-major interface.
 
 The Euler scripts' existing `cuda_kernel` aliases still work when neither
 `cuda_layout` nor `cuda_update` is supplied. Set `write_field = false`
-to omit `final_eta.f32`. When snapshots contain field or orientation data,
+to omit the final field. When snapshots contain field or orientation data,
 the solver then saves the final step as a snapshot even off interval.
 CUDA runs record the effective strategy, device, and memory in `run_summary.txt`.
 
@@ -75,13 +75,26 @@ python tools/benchmark_cuda_strategies.py build combinations.csv --n 64 128 --q 
 
 ## Outputs
 
+Set `field_output = fp32` (default), `fp16`, or `fixed16` in the `[Output]`
+section of `phasefield.in`. This controls the final field and full-field
+snapshots independently of the CUDA storage type. With either 16-bit option
+the solver writes `.pf16` files. `phasefield_compare`, `phasefield_grains`
+and the Python tracking reference read both formats automatically. Run
+statistics and orientation snapshots are computed from the simulated field.
+
+The `.pf16` format uses a 28-byte header. It begins with `PFIELD1` and a zero
+byte, followed by five little-endian unsigned 32-bit integers: encoding
+(1 for IEEE binary16, 2 for unsigned fixed point), `nx`, `ny`, `nz`, and `q`.
+The remaining values are little-endian 16-bit words in cell-major order
+`[z,y,x,q]`. Fixed-point values decode as the stored integer divided by 32768.
+
 | File | Contents |
 |---|---|
-| `final_eta.f32` | Final field, raw little-endian float32, index `((z*ny + y)*nx + x)*q + orientation` |
+| `final_eta.f32` or `final_eta.pf16` | Final field, index `((z*ny + y)*nx + x)*q + orientation` |
 | `phi_midplane.pgm` | Gray-scale image of φ = Σ η² on the middle z-plane |
 | `run_summary.txt` | Parameters, stage timings, and mean φ |
 | `snapshots.csv` | `step,time,mean_phi` at every snapshot (only when snapshots are enabled) |
-| `snapshot_<step>.f32` | Full field at every snapshot, same layout as `final_eta.f32` (only when `snapshot_fields = true`) |
+| `snapshot_<step>.f32` or `snapshot_<step>.pf16` | Full field at every snapshot (only when `snapshot_fields = true`) |
 | `snapshot_<step>.i8` | One signed byte per voxel in `[z,y,x]` order (only when `snapshot_orientations = true`). Background is `-1` and channels are zero-based. |
 
 ### Stage timings in `run_summary.txt`
@@ -97,7 +110,7 @@ All times are wall-clock milliseconds.
 | `snapshot_ms` | Snapshot copies (device-to-host for CUDA), mean-φ calculation, and file writes |
 | `d2h_ms` | CUDA only: final download and GPU layout conversion, if needed |
 | `analysis_ms` | Final mean-φ and mid-plane analysis |
-| `output_ms` | Writing `final_eta.f32` and `phi_midplane.pgm` |
+| `output_ms` | Writing the final field and `phi_midplane.pgm` |
 | `total_ms` | Whole program after reading `phasefield.in` |
 
 ### Snapshots
@@ -197,7 +210,7 @@ python -m pip install numpy scipy
 python tools/track_grains.py output
 ```
 
-The Python reference reads full `.f32` snapshots and writes to
+The Python reference reads full `.f32` and `.pf16` snapshots and writes to
 `output/grain_tracking/` by default.
 
 ## Test case

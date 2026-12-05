@@ -47,7 +47,7 @@ class SnapshotWriter {
             std::snprintf(name, sizeof(name), "snapshot_%08d", step);
             const auto stem = std::filesystem::path(config_.output_dir) / name;
             if (data.field)
-                write_field(stem.string() + ".f32", *data.field);
+                write_field(config_, stem, *data.field);
             if (data.orientations)
                 write_orientations(stem.string() + ".i8", *data.orientations);
         }

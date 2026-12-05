@@ -1,4 +1,5 @@
 #include "grain_tracking.hpp"
+#include "phasefield/field_io.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -53,12 +54,12 @@ void strip_cr(std::string &line) {
 
 std::filesystem::path snapshot_path(const std::filesystem::path &directory,
                                     const std::string &stem) {
-    for (const char *extension : {".f32", ".i8"}) {
+    for (const char *extension : {".f32", ".pf16", ".i8"}) {
         const auto path = directory / (stem + extension);
         if (std::filesystem::is_regular_file(path))
             return path;
     }
-    throw std::runtime_error("missing " + stem + " (.f32 or .i8) in " + directory.string());
+    throw std::runtime_error("missing " + stem + " (.f32, .pf16, or .i8) in " + directory.string());
 }
 
 using Matches = std::vector<std::pair<std::size_t, int>>;
@@ -82,7 +83,8 @@ void write_ids(std::ostream &out, const Matches &matches, Lookup lookup) {
 
 } // namespace
 
-SnapshotPayload load_snapshot(const std::filesystem::path &path, std::size_t cells, int q) {
+SnapshotPayload load_snapshot(const std::filesystem::path &path, int nx, int ny, int nz, int q) {
+    const auto cells = static_cast<std::size_t>(nx) * ny * nz;
     if (path.extension() == ".i8") {
         if (q > 128)
             throw std::invalid_argument("signed-byte input supports at most 128 channels");
@@ -90,7 +92,16 @@ SnapshotPayload load_snapshot(const std::filesystem::path &path, std::size_t cel
     }
     if (cells > std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(q))
         throw std::invalid_argument("phase field size overflows");
-    return read_binary<float>(path, cells * q);
+    PhaseFieldReader reader(path);
+    const std::array<std::uint32_t, 4> expected{static_cast<std::uint32_t>(nx),
+        static_cast<std::uint32_t>(ny), static_cast<std::uint32_t>(nz),
+        static_cast<std::uint32_t>(q)};
+    const auto &shape = reader.shape();
+    if (shape.values != cells * q || (shape.dimensions[0] && shape.dimensions != expected))
+        throw std::runtime_error("phase field does not match grid: " + path.string());
+    std::vector<float> values(shape.values);
+    reader.read(values.data(), values.size());
+    return values;
 }
 
 Run read_run(const std::filesystem::path &directory, std::optional<float> requested_min_eta) {
@@ -123,6 +134,9 @@ Run read_run(const std::filesystem::path &directory, std::optional<float> reques
             interval != settings.end() && integer(interval->second) == 0)
         throw std::runtime_error("enable snapshots in the solver to track grains");
     const auto full_fields = settings.find("snapshot_fields");
+    const auto format = settings.find("field_output");
+    const char *field_suffix = format != settings.end() && format->second != "fp32"
+        ? ".pf16" : ".f32";
     const auto threshold = settings.find("orientation_min_eta");
     bool use_orientation_snapshots = false;
     if (threshold != settings.end()) {
@@ -133,7 +147,7 @@ Run read_run(const std::filesystem::path &directory, std::optional<float> reques
         use_orientation_snapshots = run.min_eta == recorded;
         if (!use_orientation_snapshots &&
                 (full_fields == settings.end() || full_fields->second != "true"))
-            throw std::runtime_error("a different --min-eta requires full .f32 snapshots");
+            throw std::runtime_error("a different --min-eta requires full field snapshots");
     } else {
         if (full_fields != settings.end() && full_fields->second != "true")
             throw std::runtime_error("tracking requires full fields or orientation snapshots");
@@ -161,7 +175,7 @@ Run read_run(const std::filesystem::path &directory, std::optional<float> reques
         stem << "snapshot_" << std::setw(8) << std::setfill('0') << step;
         const bool legacy = threshold == settings.end() && full_fields == settings.end();
         auto path = legacy ? snapshot_path(directory, stem.str()) :
-            directory / (stem.str() + (use_orientation_snapshots ? ".i8" : ".f32"));
+            directory / (stem.str() + (use_orientation_snapshots ? ".i8" : field_suffix));
         if (!std::filesystem::is_regular_file(path))
             throw std::runtime_error("missing snapshot " + path.string());
         run.frames.push_back({step, time, std::move(path)});
@@ -175,7 +189,9 @@ Run read_run(const std::filesystem::path &directory, std::optional<float> reques
         const double time = steps * dt;
         if (!std::isfinite(time) || time <= run.frames.back().time)
             throw std::runtime_error("final time must be after the last snapshot");
-        run.frames.push_back({steps, time, snapshot_path(directory, "final_eta")});
+        auto path = format == settings.end() ? snapshot_path(directory, "final_eta")
+            : directory / (std::string("final_eta") + field_suffix);
+        run.frames.push_back({steps, time, std::move(path)});
     }
     return run;
 }

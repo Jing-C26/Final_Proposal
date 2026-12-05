@@ -1,4 +1,4 @@
-// phasefield_compare: numerical difference between two raw float32 fields, such as
+// phasefield_compare: numerical difference between two full phase fields, such as
 // final_eta.f32 from the CPU and CUDA programs, or two snapshot files.
 //
 // Usage: phasefield_compare REFERENCE CANDIDATE [--q Q] [--tol TOL]
@@ -10,11 +10,12 @@
 //              1 if the tolerance is exceeded or a non-finite value is found,
 //              2 for usage or file errors.
 
+#include "phasefield/field_io.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
-#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
@@ -22,21 +23,6 @@
 #include <vector>
 
 namespace {
-
-std::vector<float> read_field(const std::string &path) {
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    if (!input)
-        throw std::runtime_error("cannot open " + path);
-    const std::streamsize bytes = input.tellg();
-    if (bytes < 0 || bytes % static_cast<std::streamsize>(sizeof(float)) != 0)
-        throw std::runtime_error(path + " is not a whole number of float32 values");
-    std::vector<float> values(static_cast<std::size_t>(bytes) / sizeof(float));
-    input.seekg(0);
-    input.read(reinterpret_cast<char *>(values.data()), bytes);
-    if (!input)
-        throw std::runtime_error("failed while reading " + path);
-    return values;
-}
 
 [[noreturn]] void usage(const char *program) {
     std::cerr << "Usage: " << program << " REFERENCE CANDIDATE [--q Q] [--tol TOL]\n";
@@ -75,13 +61,22 @@ int main(int argc, char **argv) {
         if (candidate_path.empty())
             usage(argv[0]);
 
-        const std::vector<float> reference = read_field(reference_path);
-        const std::vector<float> candidate = read_field(candidate_path);
-        if (reference.size() != candidate.size())
+        phasefield::PhaseFieldReader reference(reference_path), candidate(candidate_path);
+        const auto count_values = reference.shape().values;
+        if (count_values != candidate.shape().values)
             throw std::runtime_error("files hold different numbers of values (" +
-                                     std::to_string(reference.size()) + " vs " +
-                                     std::to_string(candidate.size()) + ")");
-        if (q > 0 && reference.size() % static_cast<std::size_t>(q) != 0)
+                                     std::to_string(count_values) + " vs " +
+                                     std::to_string(candidate.shape().values) + ")");
+        const auto ref_dims = reference.shape().dimensions;
+        const auto candidate_dims = candidate.shape().dimensions;
+        if (ref_dims[0] && candidate_dims[0] && ref_dims != candidate_dims)
+            throw std::runtime_error("phase field dimensions do not match");
+        const auto file_q = ref_dims[0] ? ref_dims[3] : candidate_dims[3];
+        if (q > 0 && file_q && static_cast<unsigned long>(q) != file_q)
+            throw std::runtime_error("--q disagrees with the phase field header");
+        if (q == 0)
+            q = file_q;
+        if (q > 0 && count_values % static_cast<std::size_t>(q) != 0)
             throw std::runtime_error("value count is not a multiple of --q");
 
         std::size_t nonfinite = 0;
@@ -92,28 +87,37 @@ int main(int argc, char **argv) {
         double sum_sq = 0.0;
         double reference_sum_sq = 0.0;
         double reference_max_abs = 0.0;
-        for (std::size_t i = 0; i < reference.size(); ++i) {
-            const double a = reference[i];
-            const double b = candidate[i];
-            if (!std::isfinite(a) || !std::isfinite(b)) {
-                ++nonfinite;
-                continue;
+        constexpr std::size_t chunk_values = 65536;
+        std::vector<float> a_values(std::min(count_values, chunk_values));
+        std::vector<float> b_values(a_values.size());
+        for (std::size_t offset = 0; offset < count_values;) {
+            const auto chunk = std::min(chunk_values, count_values - offset);
+            reference.read(a_values.data(), chunk);
+            candidate.read(b_values.data(), chunk);
+            for (std::size_t i = 0; i < chunk; ++i) {
+                const double a = a_values[i];
+                const double b = b_values[i];
+                if (!std::isfinite(a) || !std::isfinite(b)) {
+                    ++nonfinite;
+                    continue;
+                }
+                const double diff = std::fabs(a - b);
+                if (diff > max_abs) {
+                    max_abs = diff;
+                    max_index = offset + i;
+                }
+                if (diff > tolerance)
+                    ++above_tolerance;
+                sum_abs += diff;
+                sum_sq += diff * diff;
+                reference_sum_sq += a * a;
+                reference_max_abs = std::max(reference_max_abs, std::fabs(a));
             }
-            const double diff = std::fabs(a - b);
-            if (diff > max_abs) {
-                max_abs = diff;
-                max_index = i;
-            }
-            if (diff > tolerance)
-                ++above_tolerance;
-            sum_abs += diff;
-            sum_sq += diff * diff;
-            reference_sum_sq += a * a;
-            reference_max_abs = std::max(reference_max_abs, std::fabs(a));
+            offset += chunk;
         }
 
-        const double count = static_cast<double>(reference.size());
-        std::cout << std::setprecision(6) << "values=" << reference.size() << '\n'
+        const double count = static_cast<double>(count_values);
+        std::cout << std::setprecision(6) << "values=" << count_values << '\n'
                   << "max_abs_diff=" << max_abs << '\n'
                   << "max_abs_diff_index=" << max_index << '\n';
         if (q > 0)

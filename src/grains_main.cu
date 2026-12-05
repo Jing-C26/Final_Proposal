@@ -81,7 +81,7 @@ void analyze(const std::filesystem::path &path, Grid grid, const std::string &pr
     static_assert(sizeof(int) == 4, "raw labels require 32-bit int");
     const auto cells = static_cast<std::size_t>(grid.cells);
     DeviceBuffer<int> orientation(cells), parent(cells), labels(cells), sizes(cells);
-    const float classify_ms = classify_frame(phasefield::tracking::load_snapshot(path, cells, grid.q),
+    const float classify_ms = classify_frame(phasefield::tracking::load_snapshot(path, grid.nx, grid.ny, grid.nz, grid.q),
                                              grid, min_eta, orientation);
     const float components_ms = segment_frame(grid, min_voxels, orientation, parent, sizes, labels);
     auto components = components_for(grid, min_voxels, orientation, sizes);
@@ -290,7 +290,7 @@ void track_run(const TrackOptions &options) {
     DeviceBuffer<int> parent(cells), sizes(cells);
     OverlapCounter overlaps(grid);
     for (const auto &frame : run.frames) {
-        classify_frame(phasefield::tracking::load_snapshot(frame.path, cells, grid.q),
+        classify_frame(phasefield::tracking::load_snapshot(frame.path, grid.nx, grid.ny, grid.nz, grid.q),
                        grid, run.min_eta, current.orientations);
         segment_frame(grid, options.min_voxels, current.orientations, parent, sizes, current.labels);
         const auto components = components_for(grid, options.min_voxels, current.orientations, sizes);
@@ -318,7 +318,7 @@ int main(int argc, char **argv) {
         }
         if (argc < 7 || argc > 9)
             throw std::invalid_argument(
-                "Usage: phasefield_grains <snapshot.f32|orientations.i8> nx ny nz q "
+                "Usage: phasefield_grains <snapshot.f32|snapshot.pf16|orientations.i8> nx ny nz q "
                 "output_prefix [min_eta=0.5] [min_voxels=8]");
         const float min_eta = argc > 7 ? eta_threshold(argv[7]) : 0.5f;
         const int min_voxels = argc == 9 ? positive_int(argv[8]) : 8;

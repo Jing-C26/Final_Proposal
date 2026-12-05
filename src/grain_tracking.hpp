@@ -30,7 +30,7 @@ struct Snapshot {
 
 using SnapshotPayload = std::variant<std::vector<float>, std::vector<std::int8_t>>;
 
-SnapshotPayload load_snapshot(const std::filesystem::path &path, std::size_t cells, int q);
+SnapshotPayload load_snapshot(const std::filesystem::path &path, int nx, int ny, int nz, int q);
 
 struct Run {
     int nx, ny, nz, q;
