@@ -62,19 +62,6 @@ std::uint16_t encode_half(float value) {
     return static_cast<std::uint16_t>(sign | (((exponent + 15) << 10) + round_shift(fraction, 13)));
 }
 
-float decode_half(std::uint16_t bits) {
-    const int exponent = (bits >> 10) & 31;
-    const int fraction = bits & 1023;
-    float value;
-    if (exponent == 31)
-        value = fraction ? std::numeric_limits<float>::quiet_NaN()
-                         : std::numeric_limits<float>::infinity();
-    else
-        value = exponent == 0 ? std::ldexp(static_cast<float>(fraction), -24)
-                              : std::ldexp(static_cast<float>(1024 + fraction), exponent - 25);
-    return bits & 0x8000 ? -value : value;
-}
-
 std::uint16_t encode_fixed(float value) {
     if (!std::isfinite(value))
         throw std::runtime_error("fixed16 cannot encode a non-finite phase field value");
@@ -87,35 +74,64 @@ std::uint16_t encode_fixed(float value) {
 
 } // namespace
 
-void write_phase_field(const std::filesystem::path &stem, const std::vector<float> &values,
+FieldEncoding field_encoding(const std::string &name) {
+    if (name == "fp32")
+        return FieldEncoding::fp32;
+    if (name == "fp16")
+        return FieldEncoding::fp16;
+    if (name == "fixed16")
+        return FieldEncoding::fixed16;
+    throw std::invalid_argument("unknown field encoding: " + name);
+}
+
+std::uint16_t encode_field_word(float value, FieldEncoding encoding) {
+    return encoding == FieldEncoding::fp16 ? encode_half(value) : encode_fixed(value);
+}
+
+void write_phase_field(const std::filesystem::path &stem, FieldView values,
                        const std::array<std::uint32_t, 4> &dimensions,
-                       const std::string &encoding) {
+                       const std::string &encoding_name) {
     if (values.size() != value_count(dimensions))
         throw std::runtime_error("phase field size does not match dimensions");
+    const auto encoding = field_encoding(encoding_name);
     auto path = stem;
-    path += encoding == "fp32" ? ".f32" : ".pf16";
+    path += encoding == FieldEncoding::fp32 ? ".f32" : ".pf16";
     std::ofstream output;
     output.exceptions(std::ios::badbit | std::ios::failbit);
     output.open(path, std::ios::binary);
-    if (encoding == "fp32") {
-        output.write(reinterpret_cast<const char *>(values.data()), values.size() * sizeof(float));
+    if (encoding == FieldEncoding::fp32 && values.floats()) {
+        output.write(reinterpret_cast<const char *>(values.floats()), values.size() * sizeof(float));
+    } else if (encoding == FieldEncoding::fp32) {
+        std::vector<float> buffer(std::min(chunk_values, values.size()));
+        for (std::size_t offset = 0; offset < values.size();) {
+            const auto count = std::min(buffer.size(), values.size() - offset);
+            for (std::size_t i = 0; i < count; ++i)
+                buffer[i] = values[offset + i];
+            output.write(reinterpret_cast<const char *>(buffer.data()), count * sizeof(float));
+            offset += count;
+        }
     } else {
-        const auto format = encoding == "fp16" ? binary16 : fixed16;
         output.write(magic, sizeof(magic));
-        write_u32(output, format);
+        write_u32(output, encoding == FieldEncoding::fp16 ? binary16 : fixed16);
         for (auto dim : dimensions)
             write_u32(output, dim);
-        std::vector<unsigned char> buffer(2 * std::min(chunk_values, values.size()));
-        for (std::size_t offset = 0; offset < values.size();) {
-            const auto count = std::min(chunk_values, values.size() - offset);
-            for (std::size_t i = 0; i < count; ++i) {
-                const auto bits = format == binary16 ? encode_half(values[offset + i])
-                                                      : encode_fixed(values[offset + i]);
-                buffer[2 * i] = static_cast<unsigned char>(bits);
-                buffer[2 * i + 1] = static_cast<unsigned char>(bits >> 8);
+        const auto *words = encoding == values.encoding() ? values.words() : nullptr;
+        const std::uint16_t endian_probe = 1;
+        if (words && *reinterpret_cast<const unsigned char *>(&endian_probe) == 1) {
+            output.write(reinterpret_cast<const char *>(words), values.size() * sizeof(*words));
+        } else {
+            std::vector<unsigned char> buffer(2 * std::min(chunk_values, values.size()));
+            for (std::size_t offset = 0; offset < values.size();) {
+                const auto count = std::min(chunk_values, values.size() - offset);
+                for (std::size_t i = 0; i < count; ++i) {
+                    const auto bits = words ? words[offset + i]
+                                            : encode_field_word(values[offset + i], encoding);
+                    buffer[2 * i] = static_cast<unsigned char>(bits);
+                    buffer[2 * i + 1] = static_cast<unsigned char>(bits >> 8);
+                }
+                output.write(reinterpret_cast<const char *>(buffer.data()), 2 * count);
+                offset += count;
             }
-            output.write(reinterpret_cast<const char *>(buffer.data()), 2 * count);
-            offset += count;
         }
     }
     output.close();
@@ -164,7 +180,7 @@ void PhaseFieldReader::read(float *values, std::size_t count) {
             throw std::runtime_error("failed reading PFIELD1 payload");
         for (std::size_t i = 0; i < chunk; ++i) {
             const auto bits = static_cast<std::uint16_t>(buffer_[2 * i] | (buffer_[2 * i + 1] << 8));
-            values[i] = encoding_ == binary16 ? decode_half(bits) : bits / fixed_scale;
+            values[i] = encoding_ == binary16 ? decode_binary16(bits) : bits / fixed_scale;
         }
         values += chunk;
         count -= chunk;

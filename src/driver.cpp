@@ -47,7 +47,7 @@ class SnapshotWriter {
             std::snprintf(name, sizeof(name), "snapshot_%08d", step);
             const auto stem = std::filesystem::path(config_.output_dir) / name;
             if (data.field)
-                write_field(config_, stem, *data.field);
+                write_field(config_, stem, data.field);
             if (data.orientations)
                 write_orientations(stem.string() + ".i8", *data.orientations);
         }
@@ -82,17 +82,18 @@ int run_program(int argc, const char *backend, Solver solver) {
             };
         }
         RunResult result = solver(config, std::move(initial), on_snapshot);
-        if (on_snapshot && !config.write_field && !config.snapshot_at(config.steps) &&
+        if (on_snapshot && !result.final_snapshot_written && !config.write_field && !config.snapshot_at(config.steps) &&
             (config.snapshot_fields || config.snapshot_orientations)) {
             stage_start = Clock::now();
-            emit_host_snapshot(config, config.steps, result.eta, on_snapshot);
+            emit_host_snapshot(config, config.steps, result.field(), on_snapshot);
             result.timing.snapshot_ms += ms_since(stage_start);
         }
         on_snapshot = nullptr; // closes snapshots.csv
         result.timing.init_ms = init_ms;
 
         stage_start = Clock::now();
-        const FieldAnalysis analysis = analyze_field(config, result.eta);
+        const FieldAnalysis analysis = result.device_analysis
+            ? std::move(*result.device_analysis) : analyze_field(config, result.field());
         result.timing.analysis_ms = ms_since(stage_start);
 
         stage_start = Clock::now();

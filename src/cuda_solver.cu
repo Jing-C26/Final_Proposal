@@ -12,6 +12,7 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 namespace phasefield {
@@ -114,8 +115,13 @@ RunResult evolve_on_device(const Config &config, std::vector<float> eta,
     std::optional<cuda_detail::DeviceBuffer<float>> device_sums;
     if (update == "two_pass")
         device_sums.emplace(cells);
+    const bool packed_final_snapshot = std::is_same_v<T, float> &&
+        config.field_output != "fp32" && on_snapshot && !config.write_field &&
+        !config.snapshot_at(config.steps) && config.snapshot_fields;
+    const bool packed_final = std::is_same_v<T, float> && config.field_output != "fp32" &&
+        (config.write_field || packed_final_snapshot);
     std::optional<cuda_detail::DeviceSnapshots> snapshots;
-    if (on_snapshot && config.snapshot_at(0))
+    if ((on_snapshot && config.snapshot_at(0)) || packed_final)
         snapshots.emplace(config);
     result.device.allocated_bytes = device_eta.bytes() + device_next.bytes()
         + (device_sums ? device_sums->bytes() : 0)
@@ -128,20 +134,29 @@ RunResult evolve_on_device(const Config &config, std::vector<float> eta,
     timing.device_setup_ms = ms(setup_start, Clock::now());
 
     cuda_detail::check(cudaEventRecord(start.get()), "cudaEventRecord h2d start");
-    cuda_detail::copy_field_to_device(eta.data(), device_eta.get(), values);
+    PackedField initial_snapshot;
+    const bool save_initial = on_snapshot && config.snapshot_at(0) && config.snapshot_fields;
+    cuda_detail::copy_field_to_device(eta.data(), device_eta.get(), values,
+                                     save_initial ? &initial_snapshot : nullptr);
     if (soa) {
         cuda_detail::transpose_field(device_eta.get(), device_next.get(), cells, config.q);
         device_eta.swap(device_next);
     }
     cuda_detail::check(cudaEventRecord(stop.get()), "cudaEventRecord h2d stop");
     timing.h2d_ms = event_ms(start, stop);
+    result.device.field_upload_bytes = values * sizeof(T);
+    if constexpr (!std::is_same_v<T, float>)
+        std::vector<float>().swap(eta); // the GPU and future snapshots use packed storage
 
     // Snapshot statistics start from the field as stored on the GPU.
     if (on_snapshot && config.snapshot_at(0)) {
         const auto begin = Clock::now();
-        snapshots->emit(0, device_eta, eta, device_next, on_snapshot);
+        snapshots->emit(0, device_eta, eta, device_next, on_snapshot, &initial_snapshot);
         timing.snapshot_ms += ms(begin, Clock::now());
     }
+
+    if (packed_final)
+        std::vector<float>().swap(eta); // subsequent full fields are downloaded packed
 
     const cuda_detail::DeviceGrid grid{config.nx, config.ny, config.nz, config.q};
     const ModelParameters model = model_parameters(config);
@@ -176,13 +191,35 @@ RunResult evolve_on_device(const Config &config, std::vector<float> eta,
     timing.evolution_ms += event_ms(start, stop);
 
     cuda_detail::check(cudaEventRecord(start.get()), "cudaEventRecord d2h start");
-    if (soa)
-        cuda_detail::transpose_field(device_eta.get(), device_next.get(), config.q, cells);
-    cuda_detail::copy_field_to_host(soa ? device_next.get() : device_eta.get(), eta.data(), values);
+    if (packed_final) {
+        if constexpr (std::is_same_v<T, float>) {
+            snapshots->finish_packed(device_eta, device_next, packed_final_snapshot, result);
+            result.device.midplane_download_bytes =
+                static_cast<std::size_t>(config.nx) * config.ny * config.q * sizeof(float);
+        }
+    } else {
+        if (soa)
+            cuda_detail::transpose_field(device_eta.get(), device_next.get(), config.q, cells);
+        const auto *source = soa ? device_next.get() : device_eta.get();
+        if constexpr (std::is_same_v<T, float>) {
+            cuda_detail::download_field(source, eta.data(), values);
+            result.eta = std::move(eta);
+        } else {
+            cuda_detail::download_field(source, result.packed_eta, values);
+        }
+        result.device.field_download_bytes = values * sizeof(T);
+    }
     cuda_detail::check(cudaEventRecord(stop.get()), "cudaEventRecord d2h stop");
     timing.d2h_ms = event_ms(start, stop);
 
-    result.eta = std::move(eta);
+    if (snapshots)
+        result.device.field_download_bytes += snapshots->field_download_bytes();
+    if (packed_final_snapshot) {
+        const auto begin = Clock::now();
+        snapshots->emit_final(on_snapshot, result);
+        result.final_snapshot_written = true;
+        timing.snapshot_ms += ms(begin, Clock::now());
+    }
     result.timing = timing;
     return result;
 }

@@ -41,7 +41,7 @@ void write_binary(const std::string &path, const std::vector<T> &values) {
 } // namespace
 
 void write_field(const Config &config, const std::filesystem::path &stem,
-                 const std::vector<float> &eta) {
+                 FieldView eta) {
     write_phase_field(stem, eta, {static_cast<std::uint32_t>(config.nx),
                                 static_cast<std::uint32_t>(config.ny),
                                 static_cast<std::uint32_t>(config.nz),
@@ -54,12 +54,12 @@ void write_orientations(const std::string &path, const std::vector<std::int8_t> 
 
 void write_field_outputs(const Config &config, const RunResult &result,
                          const FieldAnalysis &analysis) {
-    if (result.eta.size() != config.values())
+    if (result.field().size() != config.values())
         throw std::invalid_argument("field size does not match configuration");
     std::filesystem::create_directories(config.output_dir);
     if (config.write_field)
         write_field(config, std::filesystem::path(config.output_dir) / "final_eta",
-                    result.eta);
+                    result.field());
     write_midplane_phi(config, analysis);
 }
 
@@ -102,6 +102,9 @@ void write_run_summary(const Config &config, const char *backend,
              << "device_total_bytes=" << result.device.total_bytes << '\n'
              << "device_allocated_bytes=" << result.device.allocated_bytes << '\n'
              << "device_free_bytes=" << result.device.free_bytes << '\n'
+             << "field_upload_bytes=" << result.device.field_upload_bytes << '\n'
+             << "field_download_bytes=" << result.device.field_download_bytes << '\n'
+             << "midplane_download_bytes=" << result.device.midplane_download_bytes << '\n'
              << "device_peak_bandwidth_gbs=" << result.device.peak_bandwidth_gbs << '\n';
 
     // Stage timings in milliseconds. evolution_ms is the time-step loop only,

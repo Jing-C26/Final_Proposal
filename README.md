@@ -46,8 +46,9 @@ cuda_threads = 256
 Both layouts work with every update. `block_fused` requires `Q <= cuda_threads`.
 
 `cuda_storage` selects the CUDA field representation for the entire run.
-The `fp16` and `fixed16` modes halve the two device field buffers. Other
-workspaces and the temporary FP32 transfer buffer still use additional memory.
+The `fp16` and `fixed16` modes halve the two device field buffers and transfer
+full fields as 16-bit values in both directions. CPU statistics decode values
+as needed and matching 16-bit output can write the downloaded words directly.
 The evolution kernels convert each loaded value to FP32 for the arithmetic
 and round the result on writeback. Full-field output uses the device field
 values, including for the step-zero snapshot.
@@ -87,6 +88,14 @@ byte, followed by five little-endian unsigned 32-bit integers: encoding
 (1 for IEEE binary16, 2 for unsigned fixed point), `nx`, `ny`, `nz`, and `q`.
 The remaining values are little-endian 16-bit words in cell-major order
 `[z,y,x,q]`. Fixed-point values decode as the stored integer divided by 32768.
+
+With FP32 CUDA storage and 16-bit full-field output, the GPU packs saved fields
+before downloading them. The reported mean uses the original FP32 device field;
+the original FP32 midplane is downloaded separately for the image. A step-zero
+snapshot reuses the host data that was uploaded. The run
+summary counts full-field transfer bytes in `field_upload_bytes` and
+`field_download_bytes`; `midplane_download_bytes` counts the separate plane.
+Orientation tags and reduction results are outside these counts.
 
 | File | Contents |
 |---|---|

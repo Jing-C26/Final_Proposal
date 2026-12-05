@@ -1,5 +1,7 @@
 #pragma once
 
+#include "phasefield/field_values.hpp"
+
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -15,7 +17,7 @@ struct FieldShape {
     std::size_t values = 0;
 };
 
-void write_phase_field(const std::filesystem::path &stem, const std::vector<float> &values,
+void write_phase_field(const std::filesystem::path &stem, FieldView values,
                        const std::array<std::uint32_t, 4> &dimensions,
                        const std::string &encoding);
 

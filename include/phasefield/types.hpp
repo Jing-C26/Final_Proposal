@@ -1,8 +1,11 @@
 #pragma once
 
+#include "phasefield/field_values.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -66,8 +69,19 @@ struct Timing {
     bool has_device = false;      // true for GPU backends
 };
 
+struct FieldAnalysis {
+    double mean_phi = 0.0;
+    std::vector<unsigned char> midplane_phi;
+};
+
 struct RunResult {
     std::vector<float> eta;
+    PackedField packed_eta;
+    std::optional<FieldAnalysis> device_analysis;
+    bool final_snapshot_written = false;
+
+    FieldView field() const { return packed_eta.words.empty() ? FieldView(eta) : FieldView(packed_eta); }
+
     Timing timing;
     int threads = 0; // CPU threads used; 0 when not applicable
     struct {
@@ -76,18 +90,16 @@ struct RunResult {
         std::size_t total_bytes = 0;
         std::size_t allocated_bytes = 0;
         std::size_t free_bytes = 0;
+        std::size_t field_upload_bytes = 0;
+        std::size_t field_download_bytes = 0;
+        std::size_t midplane_download_bytes = 0;
         double peak_bandwidth_gbs = 0.0;
     } device;
 };
 
-struct FieldAnalysis {
-    double mean_phi = 0.0;
-    std::vector<unsigned char> midplane_phi;
-};
-
 struct SnapshotData {
     double mean_phi;
-    const std::vector<float> *field = nullptr;
+    FieldView field;
     const std::vector<std::int8_t> *orientations = nullptr;
 };
 
