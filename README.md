@@ -41,8 +41,22 @@ cuda_threads = 256
 | `cuda_layout` | `aos` (cell-major, default) or `soa` (orientation-major) |
 | `cuda_update` | `two_pass` computes sums separately, `block_fused` shares sums within blocks, `cell_fused` updates all orientations per thread, and `tiled` stages x/y neighbors with a periodic halo |
 | `cuda_threads` | A multiple of 32 from 32 to 1024, default 256 |
+| `cuda_storage` | `fp32` (default), `fp16` (half precision), or `fixed16` (16-bit fixed point) |
 
 Both layouts work with every update. `block_fused` requires `Q <= cuda_threads`.
+
+`cuda_storage = fp16` or `fixed16` stores η in 16 bits on the device, halving
+device memory and the bytes each memory-bound step moves. Every kernel widens
+values to FP32 on load and does all arithmetic in FP32; only the stored result
+is rounded to nearest. Input and output files stay FP32.
+
+| Storage | Encoding | Spacing | Weak spot |
+|---|---|---|---|
+| `fp16` | IEEE half | 4.9e-4 for η in [0.5, 1) | slow late coarsening: small updates near η = 1 round away |
+| `fixed16` | `uint16` = η × 32768, range [0, 2) | 3.05e-5 everywhere | early growth: the initial values (≤ 1e-3) are quantized, and η below ~1.5e-4 cannot grow on its own |
+
+Compare against the FP32 run with `phasefield_compare` and a looser tolerance;
+`scripts/euler/storage.sh` measures speed, memory and accuracy for all three.
 The default `auto` chooses `block_fused` when it fits and `two_pass`
 otherwise. SoA is converted on the GPU when loading or writing a full field.
 Snapshot and final binary layouts use the same cell-major interface.

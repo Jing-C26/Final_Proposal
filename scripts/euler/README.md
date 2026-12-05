@@ -9,6 +9,7 @@ sbatch scripts/euler/bench_cpu.sh  # serial and OpenMP baselines, thread scaling
 sbatch scripts/euler/memlimit.sh   # largest N and Q that fit on the GPU
 sbatch scripts/euler/error.sh      # CPU/GPU difference over 3000 steps
 sbatch scripts/euler/profile.sh    # nsys / ncu profiles
+sbatch scripts/euler/storage.sh    # fp32 vs fp16 vs fixed16 storage: speed, memory, accuracy
 ```
 
 Copy `results/` back and run `python scripts/plot.py` to write `results/summary.csv` and `results/figures/`.

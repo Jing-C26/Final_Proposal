@@ -91,6 +91,7 @@ void write_run_summary(const Config &config, const char *backend,
                  result.device.update == "two_pass" && config.cuda_layout == "aos" ? "naive" :
                  result.device.update + "_" + config.cuda_layout) << '\n'
              << "cuda_threads=" << config.cuda_threads << '\n'
+             << "cuda_storage=" << config.cuda_storage << '\n'
              << "device_name=" << result.device.name << '\n'
              << "device_total_bytes=" << result.device.total_bytes << '\n'
              << "device_allocated_bytes=" << result.device.allocated_bytes << '\n'

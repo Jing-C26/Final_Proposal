@@ -26,8 +26,8 @@ double event_ms(const cuda_detail::Event &start, const cuda_detail::Event &stop)
     return static_cast<double>(elapsed);
 }
 
-template <bool SoA>
-void launch_step(const float *eta, float *next, float *sums, std::size_t cells,
+template <bool SoA, typename T>
+void launch_step(const T *eta, T *next, float *sums, std::size_t cells,
                  std::size_t values, int threads, const std::string &update,
                  cuda_detail::DeviceGrid grid, ModelParameters model) {
     if (update == "block_fused") {
@@ -67,14 +67,12 @@ void launch_step(const float *eta, float *next, float *sums, std::size_t cells,
     cuda_detail::check(cudaGetLastError(), "evolution kernel launch");
 }
 
-} // namespace
-
-RunResult evolve_cuda(const Config &config, std::vector<float> eta,
-                      const SnapshotCallback &on_snapshot) {
-    validate_config(config);
-    if (eta.size() != config.values())
-        throw std::invalid_argument("field size does not match configuration");
-
+// T is the device storage type: float (fp32), __half (fp16), or std::uint16_t
+// (fixed16). Kernels always compute in FP32; 16-bit storage only halves the
+// bytes stored and moved per value.
+template <typename T>
+RunResult evolve_on_device(const Config &config, std::vector<float> eta,
+                           const SnapshotCallback &on_snapshot) {
     using Clock = std::chrono::steady_clock;
     const auto ms = [](Clock::time_point from, Clock::time_point to) {
         return std::chrono::duration<double, std::milli>(to - from).count();
@@ -109,8 +107,8 @@ RunResult evolve_cuda(const Config &config, std::vector<float> eta,
              static_cast<std::size_t>(properties.maxGridSize[1]) ||
          config.nz > properties.maxGridSize[2]))
         throw std::invalid_argument("selected spatial CUDA strategy exceeds device grid dimensions");
-    cuda_detail::DeviceBuffer<float> device_eta(config.values());
-    cuda_detail::DeviceBuffer<float> device_next(config.values());
+    cuda_detail::DeviceBuffer<T> device_eta(config.values());
+    cuda_detail::DeviceBuffer<T> device_next(config.values());
     const auto cells = config.cells();
     const auto values = config.values();
     std::optional<cuda_detail::DeviceBuffer<float>> device_sums;
@@ -130,9 +128,7 @@ RunResult evolve_cuda(const Config &config, std::vector<float> eta,
     timing.device_setup_ms = ms(setup_start, Clock::now());
 
     cuda_detail::check(cudaEventRecord(start.get()), "cudaEventRecord h2d start");
-    cuda_detail::check(cudaMemcpy(device_eta.get(), eta.data(), device_eta.bytes(),
-                                  cudaMemcpyHostToDevice),
-                       "cudaMemcpy host to device");
+    cuda_detail::copy_field_to_device(eta.data(), device_eta.get(), values);
     if (soa) {
         cuda_detail::transpose_field(device_eta.get(), device_next.get(), cells, config.q);
         device_eta.swap(device_next);
@@ -182,15 +178,27 @@ RunResult evolve_cuda(const Config &config, std::vector<float> eta,
     cuda_detail::check(cudaEventRecord(start.get()), "cudaEventRecord d2h start");
     if (soa)
         cuda_detail::transpose_field(device_eta.get(), device_next.get(), config.q, cells);
-    cuda_detail::check(cudaMemcpy(eta.data(), soa ? device_next.get() : device_eta.get(), device_eta.bytes(),
-                                  cudaMemcpyDeviceToHost),
-                       "cudaMemcpy device to host");
+    cuda_detail::copy_field_to_host(soa ? device_next.get() : device_eta.get(), eta.data(), values);
     cuda_detail::check(cudaEventRecord(stop.get()), "cudaEventRecord d2h stop");
     timing.d2h_ms = event_ms(start, stop);
 
     result.eta = std::move(eta);
     result.timing = timing;
     return result;
+}
+
+} // namespace
+
+RunResult evolve_cuda(const Config &config, std::vector<float> eta,
+                      const SnapshotCallback &on_snapshot) {
+    validate_config(config);
+    if (eta.size() != config.values())
+        throw std::invalid_argument("field size does not match configuration");
+    if (config.cuda_storage == "fp16")
+        return evolve_on_device<__half>(config, std::move(eta), on_snapshot);
+    if (config.cuda_storage == "fixed16")
+        return evolve_on_device<std::uint16_t>(config, std::move(eta), on_snapshot);
+    return evolve_on_device<float>(config, std::move(eta), on_snapshot);
 }
 
 } // namespace phasefield

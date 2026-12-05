@@ -37,3 +37,6 @@ cuda_layout = aos
 # auto, two_pass, block_fused, cell_fused, or tiled.
 cuda_update = auto
 cuda_threads = 256
+# fp32, fp16 (half precision), or fixed16 (16-bit fixed point, step 3.05e-5).
+# The 16-bit options halve GPU memory; math stays FP32.
+cuda_storage = fp32

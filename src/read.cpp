@@ -60,6 +60,7 @@ Config read_config() {
                           config.orientation_min_eta, 2);
     input.getToIfRequired(config.write_field, "write_field", config.write_field, 2);
     input.getToIfRequired(config.cuda_threads, "cuda_threads", config.cuda_threads, 2);
+    input.getToIfRequired(config.cuda_storage, "cuda_storage", config.cuda_storage, 2);
     if (input.contains("cuda_kernel")) {
         std::string legacy;
         input.getToIfRequired(legacy, "cuda_kernel", std::string{}, 2);
@@ -123,6 +124,9 @@ void validate_config(const Config &config) {
         config.cuda_update != "block_fused" && config.cuda_update != "cell_fused" &&
         config.cuda_update != "tiled")
         throw std::invalid_argument("unknown cuda_update strategy");
+    if (config.cuda_storage != "fp32" && config.cuda_storage != "fp16" &&
+        config.cuda_storage != "fixed16")
+        throw std::invalid_argument("cuda_storage must be fp32, fp16, or fixed16");
     if (config.cuda_threads < 32 || config.cuda_threads > 1024 || config.cuda_threads % 32 != 0)
         throw std::invalid_argument("cuda_threads must be a multiple of 32 between 32 and 1024");
     if (config.cuda_update == "block_fused" && config.q > config.cuda_threads)

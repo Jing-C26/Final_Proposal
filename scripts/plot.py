@@ -6,8 +6,11 @@ Writes results/summary.csv and results/figures/*.png.
 Throughput metrics:
   ms_per_step     evolution_ms / steps
   mlups           million order-parameter updates per second (nx*ny*nz*q*steps)
-  effective_gbs   minimum DRAM traffic per step (read eta + write next, 8 bytes per
-                  value) divided by time; comparable against the device peak.
+  effective_gbs   minimum DRAM traffic per step (read eta + write next: 8 bytes per
+                  value with FP32 storage, 4 with FP16) divided by time; comparable
+                  against the device peak.
+16-bit-storage CUDA runs (fp16, fixed16) get a "_fp16" or "_fixed16" suffix on
+their kernel name.
 """
 import csv
 import statistics
@@ -53,17 +56,22 @@ def read_summary(path):
     kernel = row.get("cuda_kernel", inputs.get("cuda_kernel", "naive"))
     if not cuda:
         kernel = "omp" if row["backend"] == "openmp" else row["backend"]
+    storage = row.get("cuda_storage", inputs.get("cuda_storage", "fp32")) if cuda else "fp32"
+    if storage != "fp32":
+        kernel += "_" + storage
+    bytes_per_value = 2 if storage in ("fp16", "fixed16") else 4
     if cuda and "device_allocated_bytes" not in row:
         row["device_name"] = EULER_GPU["name"]
         row["device_total_bytes"] = EULER_GPU["total_bytes"]
         row["device_peak_bandwidth_gbs"] = EULER_GPU["peak_gbs"]
-        row["device_allocated_bytes"] = 2 * values * 4 + (
+        row["device_allocated_bytes"] = 2 * values * bytes_per_value + (
             nx * ny * nz * 4 if kernel == "naive" else 0)
     out = {
         "group": path.parent.parent.name,  # e.g. size, q, block, threads
         "experiment": path.parent.parent.parent.name,  # e.g. bench_gpu
         "backend": row["backend"],
         "kernel": kernel,
+        "storage": storage,
         "threads": int(row.get("threads", 0)),
         "cuda_threads": int(row.get("cuda_threads", inputs.get("cuda_threads", 256)))
         if cuda else 0,
@@ -74,7 +82,7 @@ def read_summary(path):
         "evolution_ms": ms,
         "ms_per_step": ms / steps if steps else 0.0,
         "mlups": values * steps / ms / 1e3 if ms else 0.0,
-        "effective_gbs": 8.0 * values * steps / ms / 1e6 if ms else 0.0,
+        "effective_gbs": 2.0 * bytes_per_value * values * steps / ms / 1e6 if ms else 0.0,
         "device_name": row.get("device_name", ""),
         "device_allocated_bytes": int(row.get("device_allocated_bytes", 0)),
         "device_total_bytes": int(row.get("device_total_bytes", 0)),
@@ -252,6 +260,73 @@ def main():
         ax.legend(fontsize=8)
         ax.grid(True, which="both", alpha=0.3)
         save(fig, out_dir, "error_vs_step")
+
+    # 9. 16-bit vs FP32 storage: time per step and speedup over FP32.
+    STORAGE_STYLE = {"fp16": ("s", "--"), "fixed16": ("^", ":")}
+    storage_rows = select([r for r in rows if r["experiment"] == "storage"], group="size")
+    if storage_rows:
+        fig, (ax, ax2) = plt.subplots(1, 2, figsize=(11, 4.4))
+        for k in ["naive", "fused_soa", "block_fused_soa"]:
+            color = COLOR.get(k, "tab:purple")
+            fp32_pts = {r["n"]: r["ms_per_step"] for r in storage_rows if r["kernel"] == k}
+            if fp32_pts:
+                ax.plot(*zip(*sorted(fp32_pts.items())), marker="o", color=color, label=f"{k} fp32")
+            for s, (marker, line) in STORAGE_STYLE.items():
+                pts = {r["n"]: r["ms_per_step"] for r in storage_rows if r["kernel"] == f"{k}_{s}"}
+                if pts:
+                    ax.plot(*zip(*sorted(pts.items())), marker=marker, linestyle=line,
+                            color=color, label=f"{k} {s}")
+                common = sorted(set(fp32_pts) & set(pts))
+                if common:
+                    ax2.plot(common, [fp32_pts[n] / pts[n] for n in common], marker=marker,
+                             linestyle=line, color=color, label=f"{k} {s}")
+        ax.set(xscale="log", yscale="log", xlabel="grid edge N (Q = 20)",
+               ylabel="time per step (ms)", title="FP32 vs 16-bit storage")
+        ax2.axhline(2.0, color="gray", linestyle=":", label="2x (bytes halved)")
+        ax2.set(xlabel="grid edge N (Q = 20)", ylabel="FP32 time / 16-bit time",
+                title="Speedup from 16-bit storage")
+        ax2.set_ylim(bottom=0)
+        for a in (ax, ax2):
+            a.legend(fontsize=8)
+            a.grid(True, which="both", alpha=0.3)
+        save(fig, out_dir, "storage_speedup")
+
+    # 10. Storage accuracy: difference from the CPU, and mean_phi over a long run.
+    STORAGE_COLOR = {"fp32": "tab:green", "fp16": "tab:purple", "fixed16": "tab:orange"}
+    err_csv = root / "storage" / "error.csv"
+    long_dir = root / "storage" / "long"
+    if err_csv.exists() or long_dir.exists():
+        fig, (ax, ax2) = plt.subplots(1, 2, figsize=(11, 4.4))
+        if err_csv.exists():
+            series = defaultdict(list)
+            with open(err_csv) as f:
+                for r in csv.DictReader(f):
+                    if r["max_abs_diff"]:
+                        series[r["storage"]].append((int(r["step"]), float(r["max_abs_diff"]),
+                                                     float(r["rms_diff"])))
+            for s, pts in series.items():
+                pts.sort()
+                steps = [p[0] for p in pts]
+                color = STORAGE_COLOR.get(s, "tab:gray")
+                ax.plot(steps, [max(p[1], 1e-12) for p in pts], marker=".", color=color,
+                        label=f"{s} max")
+                ax.plot(steps, [max(p[2], 1e-12) for p in pts], linestyle="--", color=color,
+                        label=f"{s} RMS")
+            ax.set(yscale="log", xlabel="time step", ylabel="|CUDA - CPU|",
+                   title="Difference from serial CPU (48^3, Q = 20)")
+            ax.legend(fontsize=8)
+            ax.grid(True, which="both", alpha=0.3)
+        for s, color in STORAGE_COLOR.items():
+            path = long_dir / s / "snapshots.csv"
+            if path.exists():
+                with open(path) as f:
+                    pts = [(int(r["step"]), float(r["mean_phi"])) for r in csv.DictReader(f)]
+                ax2.plot(*zip(*pts), color=color, label=s)
+        ax2.set(xlabel="time step", ylabel="mean phi = mean of sum(eta^2)",
+                title="Coarsening over 20000 steps (64^3, Q = 20)")
+        ax2.legend()
+        ax2.grid(True, alpha=0.3)
+        save(fig, out_dir, "storage_accuracy")
 
 
 if __name__ == "__main__":

@@ -38,6 +38,10 @@ struct Config {
     std::string cuda_layout = "aos";
     std::string cuda_update = "auto";
     int cuda_threads = 256;
+    // Device storage precision of the field: fp32, fp16, or fixed16 (16-bit
+    // fixed point, eta * 32768). The 16-bit options halve memory and traffic;
+    // arithmetic stays FP32, only stored values are rounded.
+    std::string cuda_storage = "fp32";
 
     std::size_t cells() const;
     std::size_t values() const;

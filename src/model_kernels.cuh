@@ -2,11 +2,16 @@
 
 #include "phasefield/model.hpp"
 
+#include "storage.cuh"
+
 #include <cuda_runtime.h>
 
 #include <cstddef>
 
 namespace phasefield::cuda_detail {
+
+// Kernels are templated on the storage type T (see storage.cuh): every value is
+// widened to float with load() and every result is stored with from_float<T>().
 
 struct DeviceGrid {
     int nx;
@@ -15,8 +20,8 @@ struct DeviceGrid {
     int q;
 };
 
-template <bool SoA>
-__global__ void compute_sum_squares(const float *eta, float *sum_squares,
+template <bool SoA, typename T>
+__global__ void compute_sum_squares(const T *eta, float *sum_squares,
                                     std::size_t cells, int q) {
     const std::size_t cell =
         static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -24,14 +29,15 @@ __global__ void compute_sum_squares(const float *eta, float *sum_squares,
         return;
     float sum = 0.0f;
     for (int orientation = 0; orientation < q; ++orientation) {
-        const float value = SoA ? eta[orientation * cells + cell] : eta[cell * q + orientation];
+        const float value =
+            load(SoA ? eta[orientation * cells + cell] : eta[cell * q + orientation]);
         sum += value * value;
     }
     sum_squares[cell] = sum;
 }
 
-template <bool SoA, typename Index>
-__device__ float evolve_value(const float *eta, Index index, Index cell, float value,
+template <bool SoA, typename T, typename Index>
+__device__ float evolve_value(const T *eta, Index index, Index cell, float value,
                              float sum_squares, DeviceGrid grid, ModelParameters model) {
     const Index row = cell / grid.nx;
     const int x = static_cast<int>(cell % grid.nx);
@@ -44,18 +50,18 @@ __device__ float evolve_value(const float *eta, Index index, Index cell, float v
     float laplacian = 0.0f;
     if (grid.nx > 1) {
         const Index wrap = sx * (grid.nx - 1);
-        laplacian += eta[x == 0 ? index + wrap : index - sx] +
-                     eta[x == grid.nx - 1 ? index - wrap : index + sx] - 2.0f * value;
+        laplacian += load(eta[x == 0 ? index + wrap : index - sx]) +
+                     load(eta[x == grid.nx - 1 ? index - wrap : index + sx]) - 2.0f * value;
     }
     if (grid.ny > 1) {
         const Index wrap = sy * (grid.ny - 1);
-        laplacian += eta[y == 0 ? index + wrap : index - sy] +
-                     eta[y == grid.ny - 1 ? index - wrap : index + sy] - 2.0f * value;
+        laplacian += load(eta[y == 0 ? index + wrap : index - sy]) +
+                     load(eta[y == grid.ny - 1 ? index - wrap : index + sy]) - 2.0f * value;
     }
     if (grid.nz > 1) {
         const Index wrap = sz * (grid.nz - 1);
-        laplacian += eta[z == 0 ? index + wrap : index - sz] +
-                     eta[z == grid.nz - 1 ? index - wrap : index + sz] - 2.0f * value;
+        laplacian += load(eta[z == 0 ? index + wrap : index - sz]) +
+                     load(eta[z == grid.nz - 1 ? index - wrap : index + sz]) - 2.0f * value;
     }
     laplacian *= model.inverse_dx2;
 
@@ -63,21 +69,22 @@ __device__ float evolve_value(const float *eta, Index index, Index cell, float v
     return explicit_euler_update(model, value, other_squares, laplacian);
 }
 
-template <bool SoA, typename Index>
-__global__ void evolve_step(const float *eta, float *next, const float *sum_squares,
+template <bool SoA, typename T, typename Index>
+__global__ void evolve_step(const T *eta, T *next, const float *sum_squares,
                             Index values, Index cells, DeviceGrid grid, ModelParameters model) {
     const Index index = static_cast<Index>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (index < values) {
         const Index cell = SoA ? index % cells : index / grid.q;
-        next[index] = evolve_value<SoA>(eta, index, cell, eta[index], sum_squares[cell], grid, model);
+        next[index] = from_float<T>(
+            evolve_value<SoA>(eta, index, cell, load(eta[index]), sum_squares[cell], grid, model));
     }
 }
 
 // A block covers whole cells, so the per-cell sum can stay in shared memory.
 // The first thread of each cell accumulates orientations in their original
 // order to preserve the floating-point update used by the two-kernel path.
-template <bool SoA, typename Index>
-__global__ void evolve_with_local_sums(const float *eta, float *next, Index cells,
+template <bool SoA, typename T, typename Index>
+__global__ void evolve_with_local_sums(const T *eta, T *next, Index cells,
                                       DeviceGrid grid, ModelParameters model) {
     const unsigned int local_cell = threadIdx.y;
     const unsigned int orientation = threadIdx.x;
@@ -87,7 +94,7 @@ __global__ void evolve_with_local_sums(const float *eta, float *next, Index cell
     const Index index = SoA ? orientation * cells + cell : cell * blockDim.x + orientation;
     extern __shared__ float amplitudes[];
     float *const sums = amplitudes + blockDim.x * blockDim.y;
-    const float value = active ? eta[index] : 0.0f;
+    const float value = active ? load(eta[index]) : 0.0f;
     amplitudes[cell_start + orientation] = value;
     __syncthreads();
     if (active && orientation == 0) {
@@ -100,7 +107,8 @@ __global__ void evolve_with_local_sums(const float *eta, float *next, Index cell
     }
     __syncthreads();
     if (active)
-        next[index] = evolve_value<SoA>(eta, index, cell, value, sums[local_cell], grid, model);
+        next[index] = from_float<T>(
+            evolve_value<SoA>(eta, index, cell, value, sums[local_cell], grid, model));
 }
 
 // ---------------------------------------------------------------------------
@@ -124,8 +132,8 @@ __device__ inline std::size_t value_index(std::size_t cell, int orientation,
                : cell * static_cast<std::size_t>(q) + orientation;
 }
 
-template <bool SoA>
-__global__ void evolve_fused(const float *eta, float *next, DeviceGrid grid,
+template <bool SoA, typename T>
+__global__ void evolve_fused(const T *eta, T *next, DeviceGrid grid,
                              ModelParameters model) {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -146,26 +154,27 @@ __global__ void evolve_fused(const float *eta, float *next, DeviceGrid grid,
 
     float sum = 0.0f;
     for (int orientation = 0; orientation < q; ++orientation) {
-        const float value = eta[value_index<SoA>(cell, orientation, cells, q)];
+        const float value = load(eta[value_index<SoA>(cell, orientation, cells, q)]);
         sum += value * value;
     }
 
     for (int orientation = 0; orientation < q; ++orientation) {
         const std::size_t index = value_index<SoA>(cell, orientation, cells, q);
-        const float value = eta[index];
+        const float value = load(eta[index]);
         // Same term order as the CPU reference so results stay comparable.
         float laplacian = 0.0f;
         if (grid.nx > 1)
-            laplacian += eta[value_index<SoA>(cxm, orientation, cells, q)] +
-                         eta[value_index<SoA>(cxp, orientation, cells, q)] - 2.0f * value;
+            laplacian += load(eta[value_index<SoA>(cxm, orientation, cells, q)]) +
+                         load(eta[value_index<SoA>(cxp, orientation, cells, q)]) - 2.0f * value;
         if (grid.ny > 1)
-            laplacian += eta[value_index<SoA>(cym, orientation, cells, q)] +
-                         eta[value_index<SoA>(cyp, orientation, cells, q)] - 2.0f * value;
+            laplacian += load(eta[value_index<SoA>(cym, orientation, cells, q)]) +
+                         load(eta[value_index<SoA>(cyp, orientation, cells, q)]) - 2.0f * value;
         if (grid.nz > 1)
-            laplacian += eta[value_index<SoA>(czm, orientation, cells, q)] +
-                         eta[value_index<SoA>(czp, orientation, cells, q)] - 2.0f * value;
+            laplacian += load(eta[value_index<SoA>(czm, orientation, cells, q)]) +
+                         load(eta[value_index<SoA>(czp, orientation, cells, q)]) - 2.0f * value;
         laplacian *= model.inverse_dx2;
-        next[index] = explicit_euler_update(model, value, sum - value * value, laplacian);
+        next[index] =
+            from_float<T>(explicit_euler_update(model, value, sum - value * value, laplacian));
     }
 }
 
@@ -177,8 +186,8 @@ __device__ inline int wrap(int i, int n) { return ((i % n) + n) % n; }
 // global memory once per block instead of up to five times. The z neighbors are
 // read directly from global memory.
 // Dynamic shared memory: (blockDim.x + 2) * (blockDim.y + 2) floats.
-template <bool SoA>
-__global__ void evolve_tiled(const float *eta, float *next, DeviceGrid grid,
+template <bool SoA, typename T>
+__global__ void evolve_tiled(const T *eta, T *next, DeviceGrid grid,
                              ModelParameters model) {
     extern __shared__ float tile[];
     const int x0 = blockIdx.x * blockDim.x;
@@ -206,7 +215,7 @@ __global__ void evolve_tiled(const float *eta, float *next, DeviceGrid grid,
         czm = cell_index(grid, x, y, z == 0 ? grid.nz - 1 : z - 1);
         czp = cell_index(grid, x, y, z == grid.nz - 1 ? 0 : z + 1);
         for (int orientation = 0; orientation < grid.q; ++orientation) {
-            const float value = eta[value_index<SoA>(cell, orientation, cells, grid.q)];
+            const float value = load(eta[value_index<SoA>(cell, orientation, cells, grid.q)]);
             sum += value * value;
         }
     }
@@ -218,7 +227,7 @@ __global__ void evolve_tiled(const float *eta, float *next, DeviceGrid grid,
             const int gx = wrap(x0 + i % pitch - 1, grid.nx);
             const int gy = wrap(y0 + i / pitch - 1, grid.ny);
             const auto neighbor = plane + static_cast<std::size_t>(gy) * grid.nx + gx;
-            tile[i] = eta[value_index<SoA>(neighbor, orientation, cells, grid.q)];
+            tile[i] = load(eta[value_index<SoA>(neighbor, orientation, cells, grid.q)]);
         }
         __syncthreads();
         if (!active)
@@ -231,11 +240,11 @@ __global__ void evolve_tiled(const float *eta, float *next, DeviceGrid grid,
         if (grid.ny > 1)
             laplacian += tile[t - pitch] + tile[t + pitch] - 2.0f * value;
         if (grid.nz > 1)
-            laplacian += eta[value_index<SoA>(czm, orientation, cells, grid.q)] +
-                         eta[value_index<SoA>(czp, orientation, cells, grid.q)] - 2.0f * value;
+            laplacian += load(eta[value_index<SoA>(czm, orientation, cells, grid.q)]) +
+                         load(eta[value_index<SoA>(czp, orientation, cells, grid.q)]) - 2.0f * value;
         laplacian *= model.inverse_dx2;
         next[value_index<SoA>(cell, orientation, cells, grid.q)] =
-            explicit_euler_update(model, value, sum - value * value, laplacian);
+            from_float<T>(explicit_euler_update(model, value, sum - value * value, laplacian));
     }
 }
 
