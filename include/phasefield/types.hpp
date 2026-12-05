@@ -1,6 +1,7 @@
 #pragma once
 
 #include "phasefield/field_values.hpp"
+#include "phasefield/cuda_options.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -39,12 +40,12 @@ struct Config {
     bool write_field = true;
     std::string field_output = "fp32";
 
-    std::string cuda_layout = "aos";
-    std::string cuda_update = "auto";
+    CudaLayout cuda_layout = CudaLayout::Aos;
+    CudaUpdate cuda_update = CudaUpdate::Auto;
     int cuda_threads = 256;
-    // Device storage precision of the field: fp32, fp16, or fixed16 (16-bit
-    // fixed point, eta * 32768). The 16-bit options halve memory and traffic;
-    // arithmetic stays FP32, only stored values are rounded.
+    double cuda_memory_limit_mib = 0.0;
+    CudaSparseOptions cuda_sparse;
+
     std::string cuda_storage = "fp32";
 
     std::size_t cells() const;
@@ -90,7 +91,7 @@ struct RunResult {
     int threads = 0; // CPU threads used; 0 when not applicable
     struct {
         std::string name;
-        std::string update;
+        CudaUpdate update = CudaUpdate::Auto;
         std::size_t total_bytes = 0;
         std::size_t allocated_bytes = 0;
         std::size_t free_bytes = 0;
@@ -98,6 +99,27 @@ struct RunResult {
         std::size_t field_download_bytes = 0;
         std::size_t midplane_download_bytes = 0;
         double peak_bandwidth_gbs = 0.0;
+        std::size_t memory_budget_bytes = 0;
+        std::size_t streamed_bytes = 0;
+        int streamed_steps = 0;
+        int tile_nx = 0, tile_ny = 0, tile_nz = 0;
+        struct {
+            int checks = 0;
+            int skipped_checks = 0;
+            int switch_step = -1;
+            double last_work_fraction = 0.0;
+            double last_storage_fraction = 0.0;
+            double probe_ms = 0.0;
+            double conversion_ms = 0.0;
+            double snapshot_ms = 0.0;
+            double evolution_ms = 0.0;
+            std::size_t allocated_bytes = 0;
+            std::size_t sparse_peak_bytes = 0;
+            std::size_t transition_peak_bytes = 0;
+            std::size_t growths = 0;
+            std::size_t probe_extra_bytes = 0;
+            std::size_t compact_download_bytes = 0;
+        } sparse;
     } device;
 };
 

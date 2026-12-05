@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <optional>
 #include <unordered_map>
 #include <variant>
@@ -40,25 +39,43 @@ struct Run {
 };
 
 Run read_run(const std::filesystem::path &directory, std::optional<float> requested_min_eta);
-void write_parameters(const std::filesystem::path &directory, const Run &run,
-                      int min_voxels, int min_overlap);
+using GrainIds = std::unordered_map<int, std::int64_t>;
+
+enum class EventKind { Initial, Appearance, Merge, Disappearance, Split };
+
+struct LineageEvent {
+    EventKind kind;
+    std::vector<std::int64_t> predecessors, successors;
+};
+
+struct VoxelChange {
+    int net, gained, lost;
+};
+
+struct GrainRecord {
+    std::int64_t id;
+    int orientation, voxels;
+    std::optional<VoxelChange> change;
+};
+
+struct FrameLineage {
+    int previous_step = -1;
+    std::vector<GrainRecord> grains;
+    std::vector<LineageEvent> events;
+};
 
 // Input order is deterministic: orientation, then the smallest voxel index.
 class Lineage {
   public:
-    Lineage(const std::filesystem::path &directory, double dx);
-    void advance(const Snapshot &frame, const std::vector<Component> &components,
-                 const std::vector<Overlap> &overlaps, int min_overlap);
-    const std::unordered_map<int, std::int64_t> &ids() const { return ids_; }
-    void finish();
+    FrameLineage advance(int step, const std::vector<Component> &components,
+                         const std::vector<Overlap> &overlaps, int min_overlap);
+    const GrainIds &ids() const { return ids_; }
 
   private:
-    std::ofstream grains_, events_;
-    double dx_;
     int previous_step_ = -1;
     std::int64_t next_id_ = 1;
     std::vector<Component> previous_;
-    std::unordered_map<int, std::int64_t> ids_;
+    GrainIds ids_;
 };
 
 } // namespace phasefield::tracking

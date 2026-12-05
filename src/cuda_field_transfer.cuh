@@ -36,7 +36,9 @@ class DeviceFieldDownload {
   public:
     DeviceFieldDownload(FieldEncoding packing, std::size_t values);
     bool packs_fp32() const { return packing_.has_value(); }
+    static std::size_t required_bytes(FieldEncoding packing, std::size_t values);
     std::size_t device_bytes() const;
+    void release_workspace() { packing_.reset(); }
     std::size_t transferred_bytes() const { return transferred_bytes_; }
 
     FieldView copy(const float *source, std::vector<float> &host, PackedField &packed,

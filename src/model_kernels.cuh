@@ -3,6 +3,7 @@
 #include "phasefield/model.hpp"
 
 #include "storage.cuh"
+#include "cuda_dense.cuh"
 
 #include <cuda_runtime.h>
 
@@ -12,13 +13,6 @@ namespace phasefield::cuda_detail {
 
 // Kernels are templated on the storage type T (see storage.cuh): every value is
 // widened to float with load() and every result is stored with from_float<T>().
-
-struct DeviceGrid {
-    int nx;
-    int ny;
-    int nz;
-    int q;
-};
 
 template <bool SoA, typename T>
 __global__ void compute_sum_squares(const T *eta, float *sum_squares,

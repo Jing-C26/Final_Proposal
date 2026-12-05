@@ -127,6 +127,11 @@ DeviceFieldDownload::DeviceFieldDownload(FieldEncoding packing, std::size_t valu
         packing_.emplace(std::min(values, packing_values));
 }
 
+std::size_t DeviceFieldDownload::required_bytes(FieldEncoding packing, std::size_t values) {
+    return packing == FieldEncoding::fp32 ? 0 :
+        std::min(values, packing_values) * sizeof(std::uint16_t);
+}
+
 std::size_t DeviceFieldDownload::device_bytes() const {
     return packing_ ? packing_->bytes() : 0;
 }

@@ -19,10 +19,11 @@ labels and counts identical pairs on the GPU. C++ uses the resulting
 overlap counts and grain sizes to match IDs and write the lineage.
 
 `grains_main.cu` handles the command line and coordinates the run.
-`grain_tracking.cpp` reads the input manifest and snapshot files and matches
-persistent IDs. `grain_gpu.cu` takes the loaded snapshot data and handles
-classification, connectivity, and overlap counts.
-The Python renderer reads the resulting slices or saved volumes to make images.
+`grain_input.cpp` reads the input manifest and snapshot files.
+`grain_gpu.cu` computes classification, connectivity, and overlap counts.
+`grain_tracking.cpp` assigns persistent IDs and records lineage in memory.
+`grain_output.cpp` writes the lineage tables, slice maps, and volumes.
+The Python renderer reads the saved slices or volumes to make images.
 
 By default, the new output directory contains `grains.csv`, `events.csv`,
 and `tracking_parameters.txt`. The CSVs contain persistent IDs, orientation, voxel count,

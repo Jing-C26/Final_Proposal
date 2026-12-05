@@ -74,6 +74,74 @@ CUDA runs record the effective strategy, device, and memory in `run_summary.txt`
 python tools/benchmark_cuda_strategies.py build combinations.csv --n 64 128 --q 20 40 --threads 128 256
 ```
 
+### Run under a CUDA memory budget
+
+Set `cuda_memory_limit_mib` in `phasefield.in` to a positive limit for the
+solver's GPU buffers. The default, `0`, uses the normal unlimited path.
+The effective budget is the smaller of the requested limit and available
+device memory. CUDA context and driver memory are outside this accounting.
+
+When both dense fields fit, the normal CUDA update runs without staging.
+Otherwise the full current and next fields stay in host memory. CUDA
+processes tiles with a one-cell periodic halo on each split axis and the
+largest slab along z that fits, splitting y or x if necessary. Every tile
+reads the same old field. The whole field advances only after all tiles
+have finished. Streamed evolution supports all three field storage encodings;
+the tiles cross the host?device link in the selected encoding.
+
+When sparse evolution is enabled, a streamed run can still switch the
+whole grid to sparse CUDA storage after the normal checks, provided the
+new buffers fit the limit. If sparse buffer growth would exceed the budget,
+the solver continues in streamed mode from the last completed sparse state.
+The run summary records the effective limit, number of streamed steps, tile
+dimensions and device allocation. Streaming trades GPU memory for host
+memory and transfers at every time step.
+
+### Whole-grid sparse CUDA evolution
+
+Sparse evolution is opt-in and requires `cuda_storage = fp32`. The file
+output encoding remains independently configurable. The CUDA solver starts with the selected dense
+layout and kernel. After the same global work and storage tests pass at
+consecutive checks, it converts the complete grid once and releases the
+dense device buffers. CPU and OpenMP solvers continue to use dense fields.
+
+```ini
+[CUDA]
+cuda_sparse = true
+cuda_sparse_threshold = 1e-5
+cuda_sparse_check_interval = 200
+cuda_sparse_confirmations = 2
+cuda_sparse_work_fraction = 0.25
+cuda_sparse_storage_fraction = 0.70
+```
+
+The work fraction is the mean number of candidate channels per voxel,
+divided by Q. Candidates include that voxel's retained channels and the
+channels of its six periodic neighbors. The storage fraction estimates
+both sparse buffers, candidate headroom, and the workspace relative to
+the two dense fields. Checks begin after the first interval. A threshold of
+zero keeps every numerically nonzero amplitude. A positive threshold
+drops amplitudes at or below it during conversion and after each sparse
+step, which approximates the dense trajectory.
+
+The solver keeps one sparse representation for the entire grid and grows its
+buffers if more channels become active. Snapshots saved at the switch step
+represent the converted state. Snapshot and final file formats are identical
+to dense-mode formats. Both layouts compute snapshot statistics and orientation
+labels on the GPU. Compact sparse snapshots copy only the statistics and any
+requested labels to the host. Full-field output reconstructs the sparse rows
+on the host.
+
+The probe reuses the inactive dense field as workspace when it fits. Small
+fields may need a separate temporary buffer. If device memory cannot fit that
+buffer, the solver records a skipped check and continues to evolve the dense
+field. The startup still needs space for the two dense fields. The run summary
+includes the switch step (-1 if no switch), probe and conversion costs, sparse
+buffer growths, peak allocation estimates, and bytes transferred by compact
+sparse snapshots. A buffer growth reserves more entries for channels that
+become active and retries the interrupted sparse step from its previous state.
+Sparse mode requires field sizes that fit 32-bit offsets and the CUDA scan length.
+
 ## Outputs
 
 Set `field_output = fp32` (default), `fp16`, or `fixed16` in the `[Output]`
@@ -89,13 +157,15 @@ byte, followed by five little-endian unsigned 32-bit integers: encoding
 The remaining values are little-endian 16-bit words in cell-major order
 `[z,y,x,q]`. Fixed-point values decode as the stored integer divided by 32768.
 
-With FP32 CUDA storage and 16-bit full-field output, the GPU packs saved fields
+With resident dense FP32 CUDA storage and 16-bit full-field output, the GPU packs saved fields
 before downloading them. The reported mean uses the original FP32 device field;
 the original FP32 midplane is downloaded separately for the image. A step-zero
 snapshot reuses the host data that was uploaded. The run
 summary counts full-field transfer bytes in `field_upload_bytes` and
 `field_download_bytes`; `midplane_download_bytes` counts the separate plane.
-Orientation tags and reduction results are outside these counts.
+Orientation tags and reduction results are outside these counts. Streamed
+runs include tile transfers. Sparse runs reconstruct fields on the host
+and report compact snapshot transfers separately.
 
 | File | Contents |
 |---|---|
@@ -124,7 +194,48 @@ All times are wall-clock milliseconds.
 
 ### Snapshots
 
-Set `snapshot_interval` in `phasefield.in` to record the state every N steps (0 disables snapshots). Step 0 and every multiple of N are logged to `snapshots.csv`. The CUDA solver calculates snapshot mean φ on the GPU. Set `snapshot_fields = false` and `snapshot_orientations = true` to save only the log and byte-sized orientation snapshots. The latter support up to 128 channels. Set `orientation_min_eta` to choose the minimum dominant amplitude (default 0.5). The solver always writes the full final field.
+Set `snapshot_interval` in `phasefield.in` to record the state every N steps (0 disables snapshots). Step 0 and every multiple of N are logged to `snapshots.csv`. The CUDA solver calculates snapshot mean φ on the GPU. Set `snapshot_fields = false` and `snapshot_orientations = true` to save only the log and byte-sized orientation snapshots. The latter support up to 128 channels. Set `orientation_min_eta` to choose the minimum dominant amplitude (default 0.5). Set `write_field = false` to skip the full final field.
+
+### Archive full-field snapshots
+
+Use NumPy and the archive tool to pack a saved cell-major float32 field.
+The tool chooses the smallest of dense, packed bitmask, and sparse channel
+indices, including the offset table and the archive header.
+
+```bash
+python tools/sparse_snapshot.py pack output/snapshot_00001200.f32 snapshot.pfar --q 20
+python tools/sparse_snapshot.py unpack snapshot.pfar restored.f32
+```
+
+Packing preserves the exact field by default. For approximate storage, pass
+`--threshold 1e-4` explicitly. A sparse archive then replaces amplitudes with
+magnitude at or below the threshold by zero. If dense storage is smaller,
+the tool keeps the original field and reports a threshold of zero. The header
+records the layout, cell count, channel count, and threshold actually applied.
+Unpack to a regular `.f32` before using the existing analysis tools. Keep the
+simulation input and output metadata with the archive.
+
+### Evaluate a sparse CUDA switch on measured tiles
+
+The stencil diagnostic measures the channels retained by a tile and the
+candidate channels from each voxel and its six periodic neighbors. Use two
+consecutive dense fields for each measurement. Record the source step and
+seed when generating a report for the trigger replay.
+
+```bash
+python tools/analyze_sparse_stencil.py state_900.f32 state_901.f32 blocks_900.csv --grid 96 96 96 --q 40 --threshold 1e-5 --step 900
+python tools/sparse_switch_trigger.py decisions.csv blocks_900.csv blocks_950.csv
+```
+
+The replay recommends sparse storage after two consecutive sampled steps
+where the tile's 95th-percentile candidate count is at most 25% of Q and
+its estimated sparse buffer pair is at most 70% of the dense pair. A sparse
+tile returns to dense at 40% of Q or 85% of the dense pair. These values are
+configurable. The CSR estimate accounts for values, channel indices, and
+offsets in both buffers, reserving the candidate count for the next buffer.
+It excludes conversion scratch and list-maintenance costs. The replay
+produces recommendations for a CUDA experiment. The solver itself uses
+dense buffers.
 
 ## Comparing two fields
 

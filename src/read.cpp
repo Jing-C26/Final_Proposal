@@ -10,6 +10,55 @@
 #include <string>
 
 namespace phasefield {
+namespace {
+
+template <typename Option, std::size_t N>
+void read_cuda_option(ConfigParser &input, Option &value, const char *key,
+                      const std::array<CudaOptionName<Option>, N> &names) {
+    std::string name(cuda_option_name(value, names));
+    input.getToIfRequired(name, key, name, 2);
+    for (const auto &entry : names) {
+        if (entry.name == name) {
+            value = entry.value;
+            return;
+        }
+    }
+    input.check(false, key, "unknown CUDA option");
+}
+
+void read_cuda_options(ConfigParser &input, Config &config) {
+    input.getToIfRequired(config.cuda_threads, "cuda_threads", config.cuda_threads, 2);
+    input.getToIfRequired(config.cuda_storage, "cuda_storage", config.cuda_storage, 2);
+    input.getToIfRequired(config.cuda_memory_limit_mib, "cuda_memory_limit_mib",
+                          config.cuda_memory_limit_mib, 2);
+    auto &sparse = config.cuda_sparse;
+    input.getToIfRequired(sparse.enabled, "cuda_sparse", sparse.enabled, 2);
+    input.getToIfRequired(sparse.threshold, "cuda_sparse_threshold", sparse.threshold, 2);
+    input.getToIfRequired(sparse.check_interval, "cuda_sparse_check_interval", sparse.check_interval, 2);
+    input.getToIfRequired(sparse.confirmations, "cuda_sparse_confirmations", sparse.confirmations, 2);
+    input.getToIfRequired(sparse.work_fraction, "cuda_sparse_work_fraction", sparse.work_fraction, 2);
+    input.getToIfRequired(sparse.storage_fraction, "cuda_sparse_storage_fraction", sparse.storage_fraction, 2);
+    if (!input.contains("cuda_kernel")) {
+        read_cuda_option(input, config.cuda_layout, "cuda_layout", cuda_layout_names);
+        read_cuda_option(input, config.cuda_update, "cuda_update", cuda_update_names);
+        return;
+    }
+
+    std::string legacy;
+    input.getToIfRequired(legacy, "cuda_kernel", std::string{}, 2);
+    input.check(!input.contains("cuda_layout") && !input.contains("cuda_update"),
+                "cuda_kernel", "use either cuda_kernel or the independent layout and update options");
+    for (const auto &alias : cuda_kernel_aliases) {
+        if (alias.name == legacy) {
+            config.cuda_layout = alias.layout;
+            config.cuda_update = alias.update;
+            return;
+        }
+    }
+    input.check(false, "cuda_kernel", "unknown CUDA kernel alias");
+}
+
+} // namespace
 
 std::size_t Config::cells() const {
     return static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) *
@@ -60,25 +109,7 @@ Config read_config() {
                           config.orientation_min_eta, 2);
     input.getToIfRequired(config.write_field, "write_field", config.write_field, 2);
     input.getToIfRequired(config.field_output, "field_output", config.field_output, 2);
-    input.getToIfRequired(config.cuda_threads, "cuda_threads", config.cuda_threads, 2);
-    input.getToIfRequired(config.cuda_storage, "cuda_storage", config.cuda_storage, 2);
-    if (input.contains("cuda_kernel")) {
-        std::string legacy;
-        input.getToIfRequired(legacy, "cuda_kernel", std::string{}, 2);
-        input.check(!input.contains("cuda_layout") && !input.contains("cuda_update"),
-                    "cuda_kernel", "use either cuda_kernel or the independent layout and update options");
-        if (legacy == "naive")
-            config.cuda_update = "two_pass";
-        else if (legacy == "fused_aos" || legacy == "fused_soa" || legacy == "tiled_soa") {
-            config.cuda_layout = legacy == "fused_aos" ? "aos" : "soa";
-            config.cuda_update = legacy == "tiled_soa" ? "tiled" : "cell_fused";
-        } else {
-            input.check(false, "cuda_kernel", "unknown CUDA kernel alias");
-        }
-    } else {
-        input.getToIfRequired(config.cuda_layout, "cuda_layout", config.cuda_layout, 2);
-        input.getToIfRequired(config.cuda_update, "cuda_update", config.cuda_update, 2);
-    }
+    read_cuda_options(input, config);
 
     input.check(config.nx > 0, "nx", "must be positive");
     input.check(config.ny > 0, "ny", "must be positive");
@@ -122,18 +153,24 @@ void validate_config(const Config &config) {
     if (config.field_output != "fp32" && config.field_output != "fp16" &&
         config.field_output != "fixed16")
         throw std::invalid_argument("field_output must be fp32, fp16, or fixed16");
-    if (config.cuda_layout != "aos" && config.cuda_layout != "soa")
-        throw std::invalid_argument("cuda_layout must be aos or soa");
-    if (config.cuda_update != "auto" && config.cuda_update != "two_pass" &&
-        config.cuda_update != "block_fused" && config.cuda_update != "cell_fused" &&
-        config.cuda_update != "tiled")
-        throw std::invalid_argument("unknown cuda_update strategy");
     if (config.cuda_storage != "fp32" && config.cuda_storage != "fp16" &&
         config.cuda_storage != "fixed16")
         throw std::invalid_argument("cuda_storage must be fp32, fp16, or fixed16");
     if (config.cuda_threads < 32 || config.cuda_threads > 1024 || config.cuda_threads % 32 != 0)
         throw std::invalid_argument("cuda_threads must be a multiple of 32 between 32 and 1024");
-    if (config.cuda_update == "block_fused" && config.q > config.cuda_threads)
+    if (!std::isfinite(config.cuda_memory_limit_mib) || config.cuda_memory_limit_mib < 0 ||
+        config.cuda_memory_limit_mib >= std::numeric_limits<std::size_t>::max() / 1048576.0 ||
+        (config.cuda_memory_limit_mib > 0 && config.cuda_memory_limit_mib * 1048576.0 < 1))
+        throw std::invalid_argument("cuda_memory_limit_mib must be zero or a finite, valid MiB limit");
+    const auto &sparse = config.cuda_sparse;
+    if (!std::isfinite(sparse.threshold) || sparse.threshold < 0.0f)
+        throw std::invalid_argument("cuda_sparse_threshold must be finite and nonnegative");
+    if (sparse.check_interval <= 0 || sparse.confirmations <= 0)
+        throw std::invalid_argument("cuda_sparse_check_interval and cuda_sparse_confirmations must be positive");
+    if (!(sparse.work_fraction > 0.0 && sparse.work_fraction <= 1.0 &&
+          sparse.storage_fraction > 0.0 && sparse.storage_fraction <= 1.0))
+        throw std::invalid_argument("cuda_sparse_work_fraction and cuda_sparse_storage_fraction must be in (0, 1]");
+    if (config.cuda_update == CudaUpdate::BlockFused && config.q > config.cuda_threads)
         throw std::invalid_argument("block_fused requires Q to fit in the configured thread block");
     if (config.alpha <= 0 || config.beta <= 0 || config.gamma <= 0 ||
         config.kappa <= 0 || config.mobility <= 0 || config.dx <= 0 || config.dt <= 0)

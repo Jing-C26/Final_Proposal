@@ -6,13 +6,8 @@
 #include "phasefield/read.hpp"
 
 #include <chrono>
-#include <cstdio>
 #include <exception>
-#include <filesystem>
-#include <fstream>
-#include <iomanip>
 #include <iostream>
-#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -27,37 +22,6 @@ double ms_since(Clock::time_point start) {
 }
 
 
-class SnapshotWriter {
-  public:
-    explicit SnapshotWriter(const Config &config) : config_(config) {
-        const auto path = std::filesystem::path(config.output_dir) / "snapshots.csv";
-        log_.open(path);
-        if (!log_)
-            throw std::runtime_error("cannot open " + path.string());
-        log_ << "step,time,mean_phi\n" << std::setprecision(10);
-    }
-
-    void operator()(int step, const SnapshotData &data) {
-        log_ << step << ',' << static_cast<double>(step) * config_.dt << ','
-             << data.mean_phi << '\n';
-        if (!log_)
-            throw std::runtime_error("failed while writing snapshots.csv");
-        if (data.field || data.orientations) {
-            char name[32];
-            std::snprintf(name, sizeof(name), "snapshot_%08d", step);
-            const auto stem = std::filesystem::path(config_.output_dir) / name;
-            if (data.field)
-                write_field(config_, stem, data.field);
-            if (data.orientations)
-                write_orientations(stem.string() + ".i8", *data.orientations);
-        }
-    }
-
-  private:
-    const Config &config_;
-    std::ofstream log_;
-};
-
 } // namespace
 
 int run_program(int argc, const char *backend, Solver solver) {
@@ -68,19 +32,12 @@ int run_program(int argc, const char *backend, Solver solver) {
                 "the working directory (and set OMP_NUM_THREADS for the OpenMP build).");
         const Config config = read_config();
         const auto total_start = Clock::now();
-        std::filesystem::create_directories(config.output_dir);
 
         auto stage_start = Clock::now();
         std::vector<float> initial = initialize_field(config);
         const double init_ms = ms_since(stage_start);
 
-        SnapshotCallback on_snapshot;
-        if (config.snapshot_interval > 0) {
-            auto writer = std::make_shared<SnapshotWriter>(config);
-            on_snapshot = [writer](int step, const SnapshotData &data) {
-                (*writer)(step, data);
-            };
-        }
+        auto on_snapshot = open_run_output(config);
         RunResult result = solver(config, std::move(initial), on_snapshot);
         if (config.needs_final_snapshot()) {
             stage_start = Clock::now();
@@ -94,7 +51,7 @@ int run_program(int argc, const char *backend, Solver solver) {
             result.timing.snapshot_ms += ms_since(stage_start);
         }
         on_snapshot = nullptr; // closes snapshots.csv
-        result.timing.init_ms = init_ms;
+        result.timing.init_ms += init_ms;
 
         stage_start = Clock::now();
         const FieldAnalysis analysis = result.device_analysis

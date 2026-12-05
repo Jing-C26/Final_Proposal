@@ -4,45 +4,26 @@
 #include <type_traits>
 #include <utility>
 
-#include <cub/block/block_reduce.cuh>
-
 namespace phasefield::cuda_detail {
 namespace {
-constexpr int threads = 256;
-using SnapshotReduction = cub::BlockReduce<double, threads>;
-template <bool WriteOrientations, bool SoA, typename T>
-__global__ void snapshot_partials(const T *eta, std::size_t cells, int q,
-                                  float min_eta, std::int8_t *orientations,
-                                  int *invalid, double *partials) {
-    const std::size_t cell = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    double sum = 0.0;
-    if (cell < cells) {
-        [[maybe_unused]] float largest = load(eta[SoA ? cell : cell * q]);
-        [[maybe_unused]] int winner = 0;
-        [[maybe_unused]] bool valid = true;
-        for (int orientation = 0; orientation < q; ++orientation) {
-            const float value = load(eta[SoA ? orientation * cells + cell : cell * q + orientation]);
-            const double amplitude = value;
-            sum += amplitude * amplitude;
-            if constexpr (WriteOrientations) {
-                valid &= isfinite(value);
-                if (value > largest) {
-                    largest = value;
-                    winner = orientation;
-                }
-            }
-        }
-        if constexpr (WriteOrientations) {
-            if (!valid)
-                atomicExch(invalid, 1);
-            orientations[cell] = largest >= min_eta ? static_cast<std::int8_t>(winner) : -1;
-        }
-    }
-    __shared__ SnapshotReduction::TempStorage scratch;
-    const double total = SnapshotReduction(scratch).Sum(sum);
-    if (threadIdx.x == 0)
-        partials[blockIdx.x] = total;
+
+int snapshot_blocks(std::size_t cells) {
+    return static_cast<int>(1 + (cells - 1) / snapshot_threads);
 }
+
+template <bool SoA, typename T> struct DenseSnapshotRows {
+    static constexpr bool implicit_zeros = false;
+    const T *values;
+    std::size_t cells;
+    int q;
+
+    __device__ int begin(std::size_t) const { return 0; }
+    __device__ int end(std::size_t, int) const { return q; }
+    __device__ SnapshotSample sample(std::size_t cell, int orientation) const {
+        const auto index = SoA ? orientation * cells + cell : cell * q + orientation;
+        return {load(values[index]), orientation};
+    }
+};
 
 __global__ void finish_snapshot_sum(const double *partials, int blocks, double *sum) {
     double local = 0.0;
@@ -56,9 +37,8 @@ __global__ void finish_snapshot_sum(const double *partials, int blocks, double *
 
 } // namespace
 
-DeviceSnapshots::DeviceSnapshots(const Config &config)
-    : config_(config), blocks_(static_cast<int>((config.cells() + threads - 1) / threads)),
-      partials_(blocks_), sum_(1) {
+SnapshotStatistics::SnapshotStatistics(const Config &config)
+    : config_(config), blocks_(snapshot_blocks(config.cells())), partials_(blocks_), sum_(1) {
     if (config.snapshot_interval > 0 && config.snapshot_orientations) {
         tags_.emplace(config.cells());
         invalid_.emplace(1);
@@ -66,32 +46,17 @@ DeviceSnapshots::DeviceSnapshots(const Config &config)
     }
 }
 
-std::size_t DeviceSnapshots::device_bytes() const {
-    return partials_.bytes() + sum_.bytes() +
-           (tags_ ? tags_->bytes() + invalid_->bytes() : 0);
+std::size_t SnapshotStatistics::required_bytes(const Config &config) {
+    return sizeof(double) * (snapshot_blocks(config.cells()) + 1ull) +
+           (config.snapshot_interval > 0 && config.snapshot_orientations ? config.cells() + sizeof(int) : 0);
 }
 
-template <typename T>
-double DeviceSnapshots::summarize(const T *field, bool include_tags) {
-    const bool with_tags = include_tags && tags_.has_value();
-    const bool soa = config_.cuda_layout == "soa";
-    if (with_tags) {
-        check(cudaMemset(invalid_->get(), 0, sizeof(int)), "clear invalid snapshot flag");
-        if (soa)
-            snapshot_partials<true, true><<<blocks_, threads>>>(field, config_.cells(),
-                config_.q, config_.orientation_min_eta, tags_->get(), invalid_->get(), partials_.get());
-        else
-            snapshot_partials<true, false><<<blocks_, threads>>>(field, config_.cells(),
-                config_.q, config_.orientation_min_eta, tags_->get(), invalid_->get(), partials_.get());
-    } else if (soa) {
-        snapshot_partials<false, true><<<blocks_, threads>>>(field, config_.cells(),
-            config_.q, 0.0f, nullptr, nullptr, partials_.get());
-    } else {
-        snapshot_partials<false, false><<<blocks_, threads>>>(field, config_.cells(),
-            config_.q, 0.0f, nullptr, nullptr, partials_.get());
-    }
-    check(cudaGetLastError(), "snapshot statistics kernel launch");
-    finish_snapshot_sum<<<1, threads>>>(partials_.get(), blocks_, sum_.get());
+std::size_t SnapshotStatistics::download_bytes() const {
+    return sum_.bytes() + (tags_ ? tags_->bytes() + invalid_->bytes() : 0);
+}
+
+SnapshotData SnapshotStatistics::finish(FieldView host_field, bool with_tags) {
+    finish_snapshot_sum<<<1, snapshot_threads>>>(partials_.get(), blocks_, sum_.get());
     check(cudaGetLastError(), "finish snapshot sum kernel launch");
     double phi = 0.0;
     check(cudaMemcpy(&phi, sum_.get(), sizeof(phi), cudaMemcpyDeviceToHost),
@@ -105,42 +70,45 @@ double DeviceSnapshots::summarize(const T *field, bool include_tags) {
         check(cudaMemcpy(host_tags_.data(), tags_->get(), tags_->bytes(), cudaMemcpyDeviceToHost),
               "copy snapshot orientations");
     }
-    return phi / static_cast<double>(config_.cells());
+    return {phi / static_cast<double>(config_.cells()), host_field, with_tags ? &host_tags_ : nullptr};
 }
 
-const std::vector<std::int8_t> *DeviceSnapshots::host_tags() const {
-    return tags_ ? &host_tags_ : nullptr;
-}
-
-std::vector<std::int8_t> DeviceSnapshots::take_tags() {
+std::vector<std::int8_t> SnapshotStatistics::take_tags() {
     return std::move(host_tags_);
 }
+
+template <typename T>
+SnapshotData DeviceSnapshots::collect(const T *field, bool include_tags) {
+    const auto cells = config_.cells();
+    return config_.cuda_layout == CudaLayout::Soa
+        ? statistics_.collect(DenseSnapshotRows<true, T>{field, cells, config_.q}, {}, include_tags)
+        : statistics_.collect(DenseSnapshotRows<false, T>{field, cells, config_.q}, {}, include_tags);
+}
+
+template SnapshotData DeviceSnapshots::collect<float>(const float *, bool);
 
 template <typename T>
 void DeviceSnapshots::emit(int step, const DeviceBuffer<T> &field,
                            std::vector<float> &host, DeviceBuffer<T> &scratch,
                            DeviceFieldDownload &download, const SnapshotCallback &callback,
                            PackedField *initial_snapshot) {
-    const auto mean = summarize(field.get(), true);
-    FieldView output;
+    auto data = collect(field.get(), true);
     if (config_.snapshot_fields) {
         if (step == 0 && std::is_same_v<T, float>) {
             // The original FP32 initialization is still available on the host.
-            output = host;
+            data.field = host;
         } else if (initial_snapshot && !initial_snapshot->words.empty()) {
             packed_snapshot_ = std::move(*initial_snapshot);
-            output = packed_snapshot_;
+            data.field = packed_snapshot_;
         } else {
-            const auto *source = cell_major_field(field, scratch, config_.cuda_layout == "soa",
+            const auto *source = cell_major_field(field, scratch, config_.cuda_layout == CudaLayout::Soa,
                                                   config_.cells(), config_.q);
-            output = download.copy(source, host, packed_snapshot_, config_.values(),
-                                   std::isfinite(mean));
+            data.field = download.copy(source, host, packed_snapshot_, config_.values(),
+                                   std::isfinite(data.mean_phi));
         }
     }
-    callback(step, {mean, output, host_tags()});
+    callback(step, data);
 }
-
-template double DeviceSnapshots::summarize<float>(const float *, bool);
 
 template void DeviceSnapshots::emit<float>(int, const DeviceBuffer<float> &, std::vector<float> &,
                                           DeviceBuffer<float> &, DeviceFieldDownload &,

@@ -1,12 +1,15 @@
 #include "phasefield/output.hpp"
 #include "phasefield/field_io.hpp"
 
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 namespace phasefield {
 namespace {
@@ -38,18 +41,56 @@ void write_binary(const std::string &path, const std::vector<T> &values) {
         throw std::runtime_error("failed while writing " + path);
 }
 
-} // namespace
-
-void write_field(const Config &config, const std::filesystem::path &stem,
-                 FieldView eta) {
+void write_field(const Config &config, const std::filesystem::path &stem, FieldView eta) {
     write_phase_field(stem, eta, {static_cast<std::uint32_t>(config.nx),
                                 static_cast<std::uint32_t>(config.ny),
                                 static_cast<std::uint32_t>(config.nz),
                                 static_cast<std::uint32_t>(config.q)}, config.field_output);
 }
 
-void write_orientations(const std::string &path, const std::vector<std::int8_t> &orientations) {
-    write_binary(path, orientations);
+class SnapshotWriter {
+  public:
+    explicit SnapshotWriter(const Config &config)
+        : config_(config), directory_(config.output_dir) {
+        const auto path = directory_ / "snapshots.csv";
+        log_.open(path);
+        if (!log_)
+            throw std::runtime_error("cannot open " + path.string());
+        log_ << "step,time,mean_phi\n" << std::setprecision(10);
+    }
+
+    void operator()(int step, const SnapshotData &data) {
+        log_ << step << ',' << static_cast<double>(step) * config_.dt << ','
+             << data.mean_phi << '\n';
+        if (!log_)
+            throw std::runtime_error("failed while writing snapshots.csv");
+        if (data.field || data.orientations) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "snapshot_%08d", step);
+            const auto stem = directory_ / name;
+            if (data.field)
+                write_field(config_, stem, data.field);
+            if (data.orientations)
+                write_binary(stem.string() + ".i8", *data.orientations);
+        }
+    }
+
+  private:
+    const Config &config_;
+    const std::filesystem::path directory_;
+    std::ofstream log_;
+};
+
+} // namespace
+
+SnapshotCallback open_run_output(const Config &config) {
+    std::filesystem::create_directories(config.output_dir);
+    if (config.snapshot_interval <= 0)
+        return {};
+    const auto writer = std::make_shared<SnapshotWriter>(config);
+    return [writer](int step, const SnapshotData &snapshot) {
+        (*writer)(step, snapshot);
+    };
 }
 
 void write_field_outputs(const Config &config, const RunResult &result,
@@ -58,8 +99,7 @@ void write_field_outputs(const Config &config, const RunResult &result,
         throw std::invalid_argument("field size does not match configuration");
     std::filesystem::create_directories(config.output_dir);
     if (config.write_field)
-        write_field(config, std::filesystem::path(config.output_dir) / "final_eta",
-                    result.field());
+        write_field(config, std::filesystem::path(config.output_dir) / "final_eta", result.field());
     write_midplane_phi(config, analysis);
 }
 
@@ -90,12 +130,9 @@ void write_run_summary(const Config &config, const char *backend,
     if (result.threads > 0)
         text << "threads=" << result.threads << '\n';
     if (timing.has_device)
-        text << "cuda_layout=" << config.cuda_layout << '\n'
-             << "cuda_update=" << result.device.update << '\n'
-             << "cuda_kernel="
-             << (result.device.update == "cell_fused" ? "fused_" + config.cuda_layout :
-                 result.device.update == "two_pass" && config.cuda_layout == "aos" ? "naive" :
-                 result.device.update + "_" + config.cuda_layout) << '\n'
+        text << "cuda_layout=" << cuda_option_name(config.cuda_layout, cuda_layout_names) << '\n'
+             << "cuda_update=" << cuda_option_name(result.device.update, cuda_update_names) << '\n'
+             << "cuda_kernel=" << cuda_kernel_label(config.cuda_layout, result.device.update) << '\n'
              << "cuda_threads=" << config.cuda_threads << '\n'
              << "cuda_storage=" << config.cuda_storage << '\n'
              << "device_name=" << result.device.name << '\n'
@@ -106,6 +143,40 @@ void write_run_summary(const Config &config, const char *backend,
              << "field_download_bytes=" << result.device.field_download_bytes << '\n'
              << "midplane_download_bytes=" << result.device.midplane_download_bytes << '\n'
              << "device_peak_bandwidth_gbs=" << result.device.peak_bandwidth_gbs << '\n';
+
+    if (timing.has_device && config.cuda_memory_limit_mib > 0) {
+        text << "cuda_memory_limit_mib=" << config.cuda_memory_limit_mib << '\n'
+             << "cuda_memory_budget_bytes=" << result.device.memory_budget_bytes << '\n'
+             << "cuda_streamed_steps=" << result.device.streamed_steps << '\n'
+             << "cuda_streamed_bytes=" << result.device.streamed_bytes << '\n';
+        if (result.device.tile_nx)
+            text << "cuda_stream_tile=" << result.device.tile_nx << 'x' << result.device.tile_ny
+                 << 'x' << result.device.tile_nz << '\n';
+    }
+    if (timing.has_device && config.cuda_sparse.enabled) {
+        const auto &sparse = result.device.sparse;
+        text << "cuda_sparse=true\n"
+             << "cuda_sparse_threshold=" << config.cuda_sparse.threshold << '\n'
+             << "cuda_sparse_check_interval=" << config.cuda_sparse.check_interval << '\n'
+             << "cuda_sparse_confirmations=" << config.cuda_sparse.confirmations << '\n'
+             << "cuda_sparse_work_fraction=" << config.cuda_sparse.work_fraction << '\n'
+             << "cuda_sparse_storage_fraction=" << config.cuda_sparse.storage_fraction << '\n'
+             << "cuda_sparse_checks=" << sparse.checks << '\n'
+             << "cuda_sparse_skipped_checks=" << sparse.skipped_checks << '\n'
+             << "cuda_sparse_switch_step=" << sparse.switch_step << '\n'
+             << "cuda_sparse_last_work_fraction=" << sparse.last_work_fraction << '\n'
+             << "cuda_sparse_last_storage_fraction=" << sparse.last_storage_fraction << '\n'
+             << "cuda_sparse_allocated_bytes=" << sparse.allocated_bytes << '\n'
+             << "cuda_sparse_peak_bytes=" << sparse.sparse_peak_bytes << '\n'
+             << "cuda_sparse_transition_peak_bytes=" << sparse.transition_peak_bytes << '\n'
+             << "cuda_sparse_buffer_growths=" << sparse.growths << '\n'
+             << "cuda_sparse_probe_extra_bytes=" << sparse.probe_extra_bytes << '\n'
+             << "cuda_sparse_compact_download_bytes=" << sparse.compact_download_bytes << '\n'
+             << "cuda_sparse_snapshot_ms=" << sparse.snapshot_ms << '\n'
+             << "cuda_sparse_probe_ms=" << sparse.probe_ms << '\n'
+             << "cuda_sparse_conversion_ms=" << sparse.conversion_ms << '\n'
+             << "cuda_sparse_evolution_ms=" << sparse.evolution_ms << '\n';
+    }
 
     // Stage timings in milliseconds. evolution_ms is the time-step loop only,
     // excluding snapshots and transfers, and is the number to use for speedups.
