@@ -52,6 +52,10 @@ struct Config {
     bool snapshot_at(int step) const {
         return snapshot_interval > 0 && step % snapshot_interval == 0;
     }
+    bool needs_final_snapshot() const {
+        return snapshot_interval > 0 && !write_field && !snapshot_at(steps) &&
+               (snapshot_fields || snapshot_orientations);
+    }
 };
 
 // Wall-clock cost of each stage of a run, in milliseconds. Solvers fill the
@@ -62,7 +66,7 @@ struct Timing {
     double h2d_ms = 0.0;          // host-to-device copy of the initial field
     double evolution_ms = 0.0;    // time-step loop, excluding snapshots
     double snapshot_ms = 0.0;     // snapshot copies, analysis, and file writes
-    double d2h_ms = 0.0;          // device-to-host copy of the final field
+    double d2h_ms = 0.0;          // final layout conversion, packing and transfer
     double analysis_ms = 0.0;     // final mean-phi and mid-plane analysis
     double output_ms = 0.0;       // writing the final field and image
     double total_ms = 0.0;        // whole program after reading the input file
@@ -78,7 +82,7 @@ struct RunResult {
     std::vector<float> eta;
     PackedField packed_eta;
     std::optional<FieldAnalysis> device_analysis;
-    bool final_snapshot_written = false;
+    std::vector<std::int8_t> final_orientation_tags;
 
     FieldView field() const { return packed_eta.words.empty() ? FieldView(eta) : FieldView(packed_eta); }
 

@@ -55,6 +55,7 @@ if(CMAKE_CUDA_COMPILER)
     add_executable(phasefield_cuda
         src/main_cuda.cpp
         src/cuda_solver.cu
+        src/cuda_field_transfer.cu
         src/cuda_snapshots.cu
     )
     target_include_directories(phasefield_cuda PRIVATE include src)

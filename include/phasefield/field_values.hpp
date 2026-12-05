@@ -10,6 +10,8 @@ namespace phasefield {
 
 enum class FieldEncoding : std::uint8_t { fp32, fp16, fixed16 };
 
+inline constexpr float fixed16_scale = 32768.0f;
+
 FieldEncoding field_encoding(const std::string &name);
 std::uint16_t encode_field_word(float value, FieldEncoding encoding);
 
@@ -50,7 +52,7 @@ public:
         if (encoding_ == FieldEncoding::fp32)
             return floats_[index];
         if (encoding_ == FieldEncoding::fixed16)
-            return words_[index] * (1.0f / 32768.0f);
+            return words_[index] * (1.0f / fixed16_scale);
         return decode_binary16(words_[index]);
     }
 

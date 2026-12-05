@@ -117,8 +117,8 @@ All times are wall-clock milliseconds.
 | `h2d_ms` | CUDA only: initial upload and GPU layout conversion, if needed |
 | `evolution_ms` | The time-step loop only, excluding snapshots and transfers. Use this for solver speedups |
 | `snapshot_ms` | Snapshot copies (device-to-host for CUDA), mean-φ calculation, and file writes |
-| `d2h_ms` | CUDA only: final download and GPU layout conversion, if needed |
-| `analysis_ms` | Final mean-φ and mid-plane analysis |
+| `d2h_ms` | CUDA only: final field transfer, including any GPU layout conversion and packing |
+| `analysis_ms` | Final mean-φ reduction and mid-plane image calculation |
 | `output_ms` | Writing the final field and `phi_midplane.pgm` |
 | `total_ms` | Whole program after reading `phasefield.in` |
 

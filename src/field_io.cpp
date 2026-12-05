@@ -13,7 +13,6 @@ constexpr char magic[] = "PFIELD1";
 constexpr std::size_t header_bytes = sizeof(magic) + 5 * 4;
 constexpr std::size_t chunk_values = 65536;
 constexpr std::uint32_t binary16 = 1, fixed16 = 2;
-constexpr float fixed_scale = 32768.0f;
 
 std::uint32_t read_u32(const unsigned char *bytes) {
     std::uint32_t result = 0;
@@ -65,7 +64,7 @@ std::uint16_t encode_half(float value) {
 std::uint16_t encode_fixed(float value) {
     if (!std::isfinite(value))
         throw std::runtime_error("fixed16 cannot encode a non-finite phase field value");
-    const float scaled = std::clamp(value * fixed_scale, 0.0f, 65535.0f);
+    const float scaled = std::clamp(value * fixed16_scale, 0.0f, 65535.0f);
     const auto integer = static_cast<unsigned>(scaled);
     const float fraction = scaled - integer;
     return static_cast<std::uint16_t>(integer + (fraction > 0.5f ||
@@ -180,7 +179,7 @@ void PhaseFieldReader::read(float *values, std::size_t count) {
             throw std::runtime_error("failed reading PFIELD1 payload");
         for (std::size_t i = 0; i < chunk; ++i) {
             const auto bits = static_cast<std::uint16_t>(buffer_[2 * i] | (buffer_[2 * i + 1] << 8));
-            values[i] = encoding_ == binary16 ? decode_binary16(bits) : bits / fixed_scale;
+            values[i] = encoding_ == binary16 ? decode_binary16(bits) : bits / fixed16_scale;
         }
         values += chunk;
         count -= chunk;

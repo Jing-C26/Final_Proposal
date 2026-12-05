@@ -1,5 +1,7 @@
 #pragma once
 
+#include "phasefield/field_values.hpp"
+
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
@@ -16,7 +18,6 @@ namespace phasefield::cuda_detail {
 //           above the range saturate.
 // Values are widened to float on load, so all arithmetic is FP32; only the
 // store rounds (round to nearest).
-constexpr float fixed16_scale = 32768.0f;
 constexpr float fixed16_max = 65535.0f / fixed16_scale;
 
 __host__ __device__ inline float load(float value) { return value; }

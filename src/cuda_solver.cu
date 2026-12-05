@@ -1,7 +1,9 @@
 #include "phasefield/read.hpp"
 #include "phasefield/cuda_solver.hpp"
 #include "phasefield/model.hpp"
+#include "phasefield/postprocess.hpp"
 
+#include "cuda_field_transfer.cuh"
 #include "cuda_snapshots.cuh"
 #include "cuda_support.cuh"
 #include "model_kernels.cuh"
@@ -9,6 +11,7 @@
 #include <cuda_runtime.h>
 
 #include <chrono>
+#include <cmath>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -115,17 +118,20 @@ RunResult evolve_on_device(const Config &config, std::vector<float> eta,
     std::optional<cuda_detail::DeviceBuffer<float>> device_sums;
     if (update == "two_pass")
         device_sums.emplace(cells);
-    const bool packed_final_snapshot = std::is_same_v<T, float> &&
-        config.field_output != "fp32" && on_snapshot && !config.write_field &&
-        !config.snapshot_at(config.steps) && config.snapshot_fields;
-    const bool packed_final = std::is_same_v<T, float> && config.field_output != "fp32" &&
-        (config.write_field || packed_final_snapshot);
+    const bool save_snapshots = on_snapshot && config.snapshot_at(0);
+    const bool save_full_fields = config.write_field || (save_snapshots && config.snapshot_fields);
+    const FieldEncoding packing = std::is_same_v<T, float> && save_full_fields
+        ? field_encoding(config.field_output) : FieldEncoding::fp32;
+    cuda_detail::DeviceFieldDownload download(packing, values);
+    const bool final_snapshot = save_snapshots && config.needs_final_snapshot();
+    const bool packed_final = download.packs_fp32() &&
+        (config.write_field || (final_snapshot && config.snapshot_fields));
     std::optional<cuda_detail::DeviceSnapshots> snapshots;
-    if ((on_snapshot && config.snapshot_at(0)) || packed_final)
+    if (save_snapshots || packed_final)
         snapshots.emplace(config);
     result.device.allocated_bytes = device_eta.bytes() + device_next.bytes()
         + (device_sums ? device_sums->bytes() : 0)
-        + (snapshots ? snapshots->device_bytes() : 0);
+        + download.device_bytes() + (snapshots ? snapshots->device_bytes() : 0);
     cuda_detail::check(cudaMemGetInfo(&result.device.free_bytes, &result.device.total_bytes),
                        "read CUDA memory usage");
     cuda_detail::Event start;
@@ -135,7 +141,7 @@ RunResult evolve_on_device(const Config &config, std::vector<float> eta,
 
     cuda_detail::check(cudaEventRecord(start.get()), "cudaEventRecord h2d start");
     PackedField initial_snapshot;
-    const bool save_initial = on_snapshot && config.snapshot_at(0) && config.snapshot_fields;
+    const bool save_initial = save_snapshots && config.snapshot_fields;
     cuda_detail::copy_field_to_device(eta.data(), device_eta.get(), values,
                                      save_initial ? &initial_snapshot : nullptr);
     if (soa) {
@@ -149,9 +155,9 @@ RunResult evolve_on_device(const Config &config, std::vector<float> eta,
         std::vector<float>().swap(eta); // the GPU and future snapshots use packed storage
 
     // Snapshot statistics start from the field as stored on the GPU.
-    if (on_snapshot && config.snapshot_at(0)) {
+    if (save_snapshots) {
         const auto begin = Clock::now();
-        snapshots->emit(0, device_eta, eta, device_next, on_snapshot, &initial_snapshot);
+        snapshots->emit(0, device_eta, eta, device_next, download, on_snapshot, &initial_snapshot);
         timing.snapshot_ms += ms(begin, Clock::now());
     }
 
@@ -174,13 +180,13 @@ RunResult evolve_on_device(const Config &config, std::vector<float> eta,
                                cells, values, threads, update, grid, model);
         device_eta.swap(device_next);
 
-        if (on_snapshot && config.snapshot_at(step)) {
+        if (save_snapshots && config.snapshot_at(step)) {
             cuda_detail::check(cudaEventRecord(stop.get()),
                                "cudaEventRecord evolution segment stop");
             timing.evolution_ms += event_ms(start, stop);
 
             const auto begin = Clock::now();
-            snapshots->emit(step, device_eta, eta, device_next, on_snapshot);
+            snapshots->emit(step, device_eta, eta, device_next, download, on_snapshot);
             timing.snapshot_ms += ms(begin, Clock::now());
 
             cuda_detail::check(cudaEventRecord(start.get()),
@@ -190,35 +196,46 @@ RunResult evolve_on_device(const Config &config, std::vector<float> eta,
     cuda_detail::check(cudaEventRecord(stop.get()), "cudaEventRecord evolution stop");
     timing.evolution_ms += event_ms(start, stop);
 
-    cuda_detail::check(cudaEventRecord(start.get()), "cudaEventRecord d2h start");
+    // A packed copy of an FP32 field is only for output. Compute final
+    // statistics from the original field before starting the transfer timer.
+    double final_mean = 0.0;
     if (packed_final) {
         if constexpr (std::is_same_v<T, float>) {
-            snapshots->finish_packed(device_eta, device_next, packed_final_snapshot, result);
-            result.device.midplane_download_bytes =
-                static_cast<std::size_t>(config.nx) * config.ny * config.q * sizeof(float);
+            const auto begin = Clock::now();
+            final_mean = snapshots->summarize(device_eta.get(), final_snapshot);
+            if (final_snapshot && config.snapshot_orientations)
+                result.final_orientation_tags = snapshots->take_tags();
+            timing.analysis_ms += ms(begin, Clock::now());
         }
-    } else {
-        if (soa)
-            cuda_detail::transpose_field(device_eta.get(), device_next.get(), config.q, cells);
-        const auto *source = soa ? device_next.get() : device_eta.get();
-        if constexpr (std::is_same_v<T, float>) {
-            cuda_detail::download_field(source, eta.data(), values);
-            result.eta = std::move(eta);
+    }
+
+    std::vector<float> midplane;
+    if (packed_final)
+        midplane.resize(static_cast<std::size_t>(config.nx) * config.ny * config.q);
+
+    cuda_detail::check(cudaEventRecord(start.get()), "cudaEventRecord d2h start");
+    const auto *source = cuda_detail::cell_major_field(device_eta, device_next, soa, cells, config.q);
+    if (packed_final)
+        download.copy(source, eta, result.packed_eta, values, std::isfinite(final_mean));
+    else
+        download.copy_native(source, eta, result.packed_eta, values);
+    if constexpr (std::is_same_v<T, float>) {
+        if (packed_final) {
+            cuda_detail::download_field(source + (config.nz / 2) * midplane.size(),
+                                        midplane.data(), midplane.size());
+            result.device.midplane_download_bytes = midplane.size() * sizeof(float);
         } else {
-            cuda_detail::download_field(source, result.packed_eta, values);
+            result.eta = std::move(eta);
         }
-        result.device.field_download_bytes = values * sizeof(T);
     }
     cuda_detail::check(cudaEventRecord(stop.get()), "cudaEventRecord d2h stop");
     timing.d2h_ms = event_ms(start, stop);
+    result.device.field_download_bytes = download.transferred_bytes();
 
-    if (snapshots)
-        result.device.field_download_bytes += snapshots->field_download_bytes();
-    if (packed_final_snapshot) {
+    if (packed_final) {
         const auto begin = Clock::now();
-        snapshots->emit_final(on_snapshot, result);
-        result.final_snapshot_written = true;
-        timing.snapshot_ms += ms(begin, Clock::now());
+        result.device_analysis = FieldAnalysis{final_mean, midplane_image(config, midplane, 0)};
+        timing.analysis_ms += ms(begin, Clock::now());
     }
     result.timing = timing;
     return result;

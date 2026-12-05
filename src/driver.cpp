@@ -82,10 +82,15 @@ int run_program(int argc, const char *backend, Solver solver) {
             };
         }
         RunResult result = solver(config, std::move(initial), on_snapshot);
-        if (on_snapshot && !result.final_snapshot_written && !config.write_field && !config.snapshot_at(config.steps) &&
-            (config.snapshot_fields || config.snapshot_orientations)) {
+        if (config.needs_final_snapshot()) {
             stage_start = Clock::now();
-            emit_host_snapshot(config, config.steps, result.field(), on_snapshot);
+            if (result.device_analysis) {
+                const auto *tags = config.snapshot_orientations ? &result.final_orientation_tags : nullptr;
+                on_snapshot(config.steps, {result.device_analysis->mean_phi,
+                    config.snapshot_fields ? result.field() : FieldView{}, tags});
+            } else {
+                emit_host_snapshot(config, config.steps, result.field(), on_snapshot);
+            }
             result.timing.snapshot_ms += ms_since(stage_start);
         }
         on_snapshot = nullptr; // closes snapshots.csv
@@ -94,7 +99,7 @@ int run_program(int argc, const char *backend, Solver solver) {
         stage_start = Clock::now();
         const FieldAnalysis analysis = result.device_analysis
             ? std::move(*result.device_analysis) : analyze_field(config, result.field());
-        result.timing.analysis_ms = ms_since(stage_start);
+        result.timing.analysis_ms += ms_since(stage_start);
 
         stage_start = Clock::now();
         write_field_outputs(config, result, analysis);
