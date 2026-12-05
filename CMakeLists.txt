@@ -50,7 +50,11 @@ if(CMAKE_CUDA_COMPILER)
     add_executable(phasefield_cuda
         src/main_cuda.cpp
         src/cuda_solver.cu
+        src/cuda_dense.cu
+        src/cuda_stream.cu
         src/cuda_snapshots.cu
+        src/cuda_sparse.cu
+        src/cuda_support.cu
     )
     target_include_directories(phasefield_cuda PRIVATE include src)
     target_link_libraries(phasefield_cuda PRIVATE phasefield_common CUDA::cudart)
@@ -61,7 +65,13 @@ if(CMAKE_CUDA_COMPILER)
     target_compile_options(phasefield_cuda PRIVATE
         $<$<COMPILE_LANGUAGE:CUDA>:-O3>
     )
-    add_executable(phasefield_grains src/grains_main.cu src/grain_gpu.cu src/grain_tracking.cpp)
+    add_executable(phasefield_grains
+        src/grains_main.cu
+        src/grain_gpu.cu
+        src/grain_input.cpp
+        src/grain_tracking.cpp
+        src/grain_output.cpp
+    )
     target_link_libraries(phasefield_grains PRIVATE CUDA::cudart)
     set_target_properties(phasefield_grains PROPERTIES
         CUDA_STANDARD 17

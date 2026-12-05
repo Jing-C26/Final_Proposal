@@ -37,3 +37,15 @@ cuda_layout = aos
 # auto, two_pass, block_fused, cell_fused, or tiled.
 cuda_update = auto
 cuda_threads = 256
+# Positive values cap solver-owned device memory in MiB and allow host-backed CUDA tiles.
+cuda_memory_limit_mib = 0
+
+# Opt in to one whole-grid transition from dense to sparse CUDA storage.
+cuda_sparse = false
+# Discard amplitudes at or below this magnitude once the field is sparse.
+cuda_sparse_threshold = 1e-5
+cuda_sparse_check_interval = 200
+cuda_sparse_confirmations = 2
+# Bounds on mean stencil candidates / Q and estimated sparse / dense storage.
+cuda_sparse_work_fraction = 0.25
+cuda_sparse_storage_fraction = 0.70

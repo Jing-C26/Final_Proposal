@@ -1,19 +1,12 @@
 #pragma once
 
-#include "phasefield/model.hpp"
+#include "cuda_dense.cuh"
 
 #include <cuda_runtime.h>
 
 #include <cstddef>
 
 namespace phasefield::cuda_detail {
-
-struct DeviceGrid {
-    int nx;
-    int ny;
-    int nz;
-    int q;
-};
 
 template <bool SoA>
 __global__ void compute_sum_squares(const float *eta, float *sum_squares,

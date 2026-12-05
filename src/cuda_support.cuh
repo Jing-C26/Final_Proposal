@@ -47,6 +47,8 @@ template <typename T> class DeviceBuffer {
     std::size_t count_ = 0;
 };
 
+void transpose_field(const float *input, float *output, std::size_t rows, std::size_t columns);
+
 class Event {
   public:
     Event() { check(cudaEventCreate(&event_), "cudaEventCreate"); }
