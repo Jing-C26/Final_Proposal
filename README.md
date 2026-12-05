@@ -45,10 +45,12 @@ cuda_threads = 256
 
 Both layouts work with every update. `block_fused` requires `Q <= cuda_threads`.
 
-`cuda_storage = fp16` or `fixed16` stores η in 16 bits on the device, halving
-device memory and the bytes each memory-bound step moves. Every kernel widens
-values to FP32 on load and does all arithmetic in FP32; only the stored result
-is rounded to nearest. Input and output files stay FP32.
+`cuda_storage` selects the CUDA field representation for the entire run.
+The `fp16` and `fixed16` modes halve the two device field buffers. Other
+workspaces and the temporary FP32 transfer buffer still use additional memory.
+The evolution kernels convert each loaded value to FP32 for the arithmetic
+and round the result on writeback. Full-field output remains `.f32` and
+contains the decoded stored values, including for the step-zero snapshot.
 
 | Storage | Encoding | Spacing | Weak spot |
 |---|---|---|---|

@@ -1,5 +1,7 @@
 #include "cuda_snapshots.cuh"
 
+#include <type_traits>
+
 #include <cub/block/block_reduce.cuh>
 
 namespace phasefield::cuda_detail {
@@ -219,7 +221,9 @@ void DeviceSnapshots::emit(int step, const DeviceBuffer<T> &field,
         check(cudaMemcpy(host_tags_.data(), tags_->get(), tags_->bytes(), cudaMemcpyDeviceToHost),
               "copy snapshot orientations");
     }
-    if (config_.snapshot_fields && step != 0) {
+    // Only FP32 can reuse the initial host field. A 16-bit snapshot must
+    // report the same quantized values used to compute its statistics and tags.
+    if (config_.snapshot_fields && (step != 0 || !std::is_same_v<T, float>)) {
         if (soa)
             transpose_field(field.get(), scratch.get(), config_.q, config_.cells());
         copy_field_to_host(soa ? scratch.get() : field.get(), host.data(), host.size());

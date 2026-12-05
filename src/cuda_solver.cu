@@ -136,7 +136,7 @@ RunResult evolve_on_device(const Config &config, std::vector<float> eta,
     cuda_detail::check(cudaEventRecord(stop.get()), "cudaEventRecord h2d stop");
     timing.h2d_ms = event_ms(start, stop);
 
-    // The host copy still holds the initial field, so step 0 needs no transfer.
+    // Snapshot statistics start from the field as stored on the GPU.
     if (on_snapshot && config.snapshot_at(0)) {
         const auto begin = Clock::now();
         snapshots->emit(0, device_eta, eta, device_next, on_snapshot);
